@@ -1315,8 +1315,9 @@ export function edHeadPut(parts) {
   edPut(ed.head, parts);
   for (const [name, k] of edKept) if (!ed.head.contains(k.node)) edKept.delete(name);
 }
-// A box's children made `parts` (nodes, or text), in order, as the header's are (edHeadPut).
-function edPut(box, parts) {
+// A box's children made `parts` (nodes, or text), in order, as the header's are (edHeadPut) -- and the file tree's rows
+// (editor-tree.js's edTree).
+export function edPut(box, parts) {
   const old = [...box.childNodes];
   let from = 0;
   parts = parts.flat(Infinity).filter((n) => n !== null && n !== undefined && n !== false).map((part) => {
@@ -1343,16 +1344,20 @@ function edPut(box, parts) {
 // anew would be. An app's own part of the header is kept the same way with it.
 const edKept = new Map();                            // name -> {node, on: {event: the listener drawn last}}
 export function edKeep(name, tag, attrs, ...kids) {
+  return edKeepIn(edKept, name, tag, attrs, ...kids);
+}
+// edKeep's, its nodes kept in `kept` (name -> {node, on}): the file tree's rows, by their paths (editor-tree.js).
+export function edKeepIn(kept, name, tag, attrs, ...kids) {
   const on = {}, set = {};
   for (const [a, v] of Object.entries(attrs || {})) {
     if (a.startsWith("on") && typeof v === "function") on[a.slice(2)] = v;
     else set[a] = v;
   }
-  const k = edKept.get(name);
+  const k = kept.get(name);
   if (!k || k.node.localName !== tag || Object.keys(on).some((e) => !(e in k.on))) {
     const made = { node: el(tag, set, ...kids), on };
     for (const e of Object.keys(on)) made.node.addEventListener(e, (ev) => made.on[e] && made.on[e](ev));
-    edKept.set(name, made);
+    kept.set(name, made);
     return made.node;
   }
   k.on = on;

@@ -4,8 +4,8 @@
 // folders first, with a twistie, an icon of its kind, guides down the levels and what actors and pages do to each;
 // moved through with the keys (edTreeKey), and a menu on a right-click (edMenu).
 import { ago, el, galaxia, get, ICONS, MAC, plural, post, state, statusOf, strokeIcon } from "./page.js";
-import { ed, edAddedMarks, edAvatars, edBase, edDir, edGo, edJoin, edList, edOpen, edTilde, edTreeWriters,
-  edUnder, edWhoName, edWriters } from "./editor.js";
+import { ed, edAddedMarks, edAvatars, edBase, edDir, edGo, edJoin, edKeepIn, edList, edOpen, edPut, edTilde,
+  edTreeWriters, edUnder, edWhoName, edWriters } from "./editor.js";
 import { edGoClose, edGoto, edNative, edNativeName, edNote } from "./editor-open.js";
 import { edSince, edStartOpen } from "./recent.js";
 
@@ -380,7 +380,11 @@ const edFlashing = (path) => {
   return ms >= 0 && ms < ED_FLASH_MS ? ms : null;
 };
 // The rows, each a treeitem: a twistie (a folder's), its icon, its name and what is going on with it. Drawn again only
-// when what it shows changed; the keyboard's place (a row, or a new name being typed) kept across a draw.
+// when what it shows changed; the keyboard's place (a row, or a new name being typed) kept across a draw. Each row is
+// made once and kept from one draw to the next by its path (edRows, as the header's controls are: edKeep), what it says
+// changed in place: drawn again between a press and its release -- a listing come in, a mark of a change gone stale --
+// the row pressed is the one released on, and takes the click; made anew, the click was lost.
+const edRows = new Map();                            // path -> {node, on}: edKeepIn's
 export function edTree() {
   if (!ed.tree || !ed.root) return;
   const rows = [], sig = [ed.root, ed.file, ed.newItem && [ed.newItem.dir, ed.newItem.folder]];
@@ -401,7 +405,7 @@ export function edTree() {
         const open = ed.open.has(p), flashed = edFlashing(p), flash = flashed === null ? "" : " flash";
         sig.push(p, open, writers.map((w) => w.channel));
         if (flash) at.style += `; animation-delay: -${flashed}ms`;
-        rows.push(el("button", { ...at, class: "ed-row dir" + dim + flash, "data-dir": "1", title: edTilde(p), "aria-expanded": open ? "true" : "false",
+        rows.push(edKeepIn(edRows, p, "button", { ...at, class: "ed-row dir" + dim + flash, "data-dir": "1", title: edTilde(p), "aria-expanded": open ? "true" : "false",
           onclick: () => edToggle(p) },
           el("span", { class: "tw" + (open ? " open" : "") }, strokeIcon(ICONS.chevron, 12)), edDirIcon(open), el("span", { class: "n", text: e.name }),
           open ? null : edAvatars(writers, "files in it"), ...(open ? [] : edAddedMarks(p, true))));
@@ -410,7 +414,7 @@ export function edTree() {
       }
       const fresh = got.now - e.mtime < 60 && !all.some((w) => got.now - w.at < 60), on = p === ed.file;
       sig.push(p, fresh, e.pages, e.dirty, e.conflicts, writers.map((w) => w.channel));
-      rows.push(el("button", { ...at, class: "ed-row" + dim + (on ? " on" : ""), "aria-selected": on ? "true" : "false",
+      rows.push(edKeepIn(edRows, p, "button", { ...at, class: "ed-row" + dim + (on ? " on" : ""), "aria-selected": on ? "true" : "false",
         title: [edTilde(p), fresh ? `Changed ${ago(e.mtime)}` : "", e.pages ? `Open in ${plural(e.pages, "editor")}` : "",
           e.dirty ? "Unsaved changes" : ""].filter(Boolean).join("\n"), onclick: () => edOpen(p) },
         el("span", { class: "tw" }), edFileIcon(e.name), el("span", { class: "n", text: e.name }),
@@ -429,7 +433,8 @@ export function edTree() {
     const had = ed.tree.contains(document.activeElement) ? document.activeElement : null;
     const was = had && had.dataset && had.dataset.path, typing = ed.newItem && had === ed.newItem.input;
     const sel = typing ? [had.selectionStart, had.selectionEnd] : null;
-    ed.tree.replaceChildren(...rows);
+    edPut(ed.tree, rows);                            // each row kept (edRows): a pressed one is there at its release
+    for (const [p, k] of edRows) if (!ed.tree.contains(k.node)) edRows.delete(p);
     if (typing) { had.focus({ preventScroll: true }); had.setSelectionRange(...sel); }
     else if (was) { const r = ed.tree.querySelector(`.ed-row[data-path="${CSS.escape(was)}"]`); if (r) r.focus({ preventScroll: true }); }
   }

@@ -1,7 +1,8 @@
 // The editor the Files and LaTeX apps build on (this library's panel: galaxia_fileedit/panel/), as the test app Filer
 // has it, alone (tests/filer/), on a dashboard of Galaxia's test harness (playwright.config.ts). Its header is drawn
-// again every few seconds (editor.js's ED_TICK) and at each edit: a control of it pressed still takes the click at its
-// release, drawn again in between -- here at the press itself, every time.
+// again every few seconds (editor.js's ED_TICK) and at each edit, and its file tree as each listing comes in: a control
+// of either pressed still takes the click at its release, drawn again in between -- here at the press itself, every
+// time.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -17,7 +18,10 @@ const SVG =
  * by the Codex actor a minute ago, as its folder's listings say (the actors' changes, as ag's hook records them). */
 async function openFiler(page: Page, files: Record<string, string>) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "galaxia-filer-")));
-  for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text);
+  for (const [name, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true }); // ("sub/name": in a folder of its own)
+    fs.writeFileSync(path.join(dir, name), text);
+  }
   await page.route("**/api/edit/list*", async (route) => {
     const got = (await (await route.fetch()).json()) as { entries: { name: string; writers?: object[] }[] };
     for (const e of got.entries)
@@ -113,4 +117,44 @@ test("each control of the editor's header takes its click though the header is d
   await head.getByRole("button", { name: "View", exact: true }).click();
   await expect(panel.locator(".ev-img img")).toBeVisible();
   expect(await presses()).toBe(9);
+});
+
+/** From now on each press in the panel's file tree draws the tree again (edTree, as a listing come in does, whatever it
+ * shows) before anything else has it -> how many presses there have been since. */
+async function treeDrawnAgainOnPress(page: Page): Promise<() => Promise<number>> {
+  const frame = appFrame(page, "filer")!;
+  await frame.evaluate(async (module) => {
+    const { edTree } = (await import(module)) as { edTree: () => void };
+    const w = window as unknown as { treePressed: number; ed: { treeSig: string } };
+    w.treePressed = 0;
+    document.querySelector(".ed-rows")!.addEventListener(
+      "mousedown",
+      () => {
+        w.treePressed++;
+        w.ed.treeSig = ""; // (drawn as one whose listing changed is)
+        edTree();
+      },
+      true,
+    );
+  }, "/api/fileedit/editor-tree.js"); // the panel's code, as its backend serves it
+  return () => frame.evaluate(() => (window as unknown as { treePressed: number }).treePressed);
+}
+
+test("each row of the file tree takes its click though the tree is drawn again between press and release", async ({
+  page,
+}) => {
+  const { panel } = await openFiler(page, { "notes.txt": "first line\n", "dot.svg": SVG, "sub/inner.txt": "inside\n" });
+  const row = (name: string) => panel.locator(".ed-row", { hasText: name });
+  await expect(row("sub")).toHaveCount(1);
+  const presses = await treeDrawnAgainOnPress(page);
+  await row("notes.txt").click(); // a file: opened
+  await expect(panel.locator(".ed-head .ed-path")).toContainText("notes.txt");
+  await expect(panel.locator(".cm-content")).toContainText("first line");
+  await row("sub").click(); // a folder: opened, its files listed under it
+  await expect(row("sub")).toHaveAttribute("aria-expanded", "true");
+  await row("inner.txt").click();
+  await expect(panel.locator(".cm-content")).toContainText("inside");
+  await row("dot.svg").click(); // a file shown, not edited
+  await expect(panel.locator(".ev-img img")).toBeVisible();
+  expect(await presses()).toBe(4);
 });
