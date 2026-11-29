@@ -255,6 +255,9 @@ svg.ft-gray { color: var(--ft-gray); }
 .ed-row .mk.dirty { width: 7px; height: 7px; border-radius: 50%; background: var(--warning); }
 .ed-row .mk.fresh { width: 6px; height: 6px; border-radius: 50%; background: var(--s2); }
 .ed-row .mk.eds { font-size: 10.5px; color: var(--muted); border: 1px solid var(--ring); border-radius: 8px; padding: 0 5px; line-height: 14px; }
+/* agents' proposals waiting in it (Review), open or not */
+.ed-row .mk.pr { font-size: 10.5px; font-weight: 700; color: #fff; background: color-mix(in srgb, var(--warning) 85%, transparent);
+  border-radius: 7px; padding: 0 5px; line-height: 14px; }
 .ed-note { position: relative; min-height: 22px; padding: 3px 8px 3px calc(24px + var(--d, 0) * 12px); color: var(--muted); font-size: 12px;
   font-style: italic; line-height: 16px; }
 .ed-note.err { color: var(--critical); font-style: normal; overflow-wrap: anywhere; }

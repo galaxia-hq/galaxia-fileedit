@@ -4,7 +4,7 @@
 // folders first, with a twistie, an icon of its kind, guides down the levels and what actors and pages do to each;
 // moved through with the keys (edTreeKey), and a menu on a right-click (edMenu).
 import { ago, el, galaxia, get, ICONS, MAC, plural, post, state, statusOf, strokeIcon } from "./page.js";
-import { ed, edAddedMarks, edAvatars, edBase, edDir, edGo, edJoin, edKeepIn, edList, edOpen, edPut, edTilde,
+import { ed, edAddedMarks, edAvatars, edBase, edDir, edGo, edJoin, edKeepIn, edList, edOpen, edProposed, edPut, edTilde,
   edTreeWriters, edUnder, edWhoName, edWriters } from "./editor.js";
 import { edGoClose, edGoto, edNative, edNativeName, edNote } from "./editor-open.js";
 import { edSince, edStartOpen } from "./recent.js";
@@ -403,17 +403,17 @@ export function edTree() {
       const at = { type: "button", role: "treeitem", "aria-level": depth + 1, tabindex: "-1", style: lvl(depth), "data-path": p };
       if (e.dir) {
         const open = ed.open.has(p), flashed = edFlashing(p), flash = flashed === null ? "" : " flash";
-        sig.push(p, open, writers.map((w) => w.channel));
+        sig.push(p, open, writers.map((w) => w.channel), e.proposed);
         if (flash) at.style += `; animation-delay: -${flashed}ms`;
         rows.push(edKeepIn(edRows, p, "button", { ...at, class: "ed-row dir" + dim + flash, "data-dir": "1", title: edTilde(p), "aria-expanded": open ? "true" : "false",
           onclick: () => edToggle(p) },
           el("span", { class: "tw" + (open ? " open" : "") }, strokeIcon(ICONS.chevron, 12)), edDirIcon(open), el("span", { class: "n", text: e.name }),
-          open ? null : edAvatars(writers, "files in it"), ...(open ? [] : edAddedMarks(p, true))));
+          open ? null : edAvatars(writers, "files in it"), ...(open ? [] : edAddedMarks(p, true)), open ? null : edProposed(e.proposed, true)));
         if (open) walk(p, depth + 1);
         continue;
       }
       const fresh = got.now - e.mtime < 60 && !all.some((w) => got.now - w.at < 60), on = p === ed.file;
-      sig.push(p, fresh, e.pages, e.dirty, e.conflicts, writers.map((w) => w.channel));
+      sig.push(p, fresh, e.pages, e.dirty, e.conflicts, e.proposed, writers.map((w) => w.channel));
       rows.push(edKeepIn(edRows, p, "button", { ...at, class: "ed-row" + dim + (on ? " on" : ""), "aria-selected": on ? "true" : "false",
         title: [edTilde(p), fresh ? `Changed ${ago(e.mtime)}` : "", e.pages ? `Open in ${plural(e.pages, "editor")}` : "",
           e.dirty ? "Unsaved changes" : ""].filter(Boolean).join("\n"), onclick: () => edOpen(p) },
@@ -421,6 +421,7 @@ export function edTree() {
         edAvatars(writers, "it"), ...edAddedMarks(p, false),
         fresh ? el("span", { class: "mk fresh", title: "Changed in the last minute" }) : null,
         e.conflicts ? el("span", { class: "mk cf", title: `${plural(e.conflicts, "conflict")} with the file on disk`, text: "!" }) : null,
+        edProposed(e.proposed, false),
         e.dirty && !e.conflicts ? el("span", { class: "mk dirty", title: "Unsaved changes" }) : null,
         e.pages ? el("span", { class: "mk eds", title: `Open in ${plural(e.pages, "editor")}`, text: String(e.pages) }) : null));
     }

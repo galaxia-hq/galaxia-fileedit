@@ -189,7 +189,8 @@ class ServerTest(HomeBase):
     def test_an_agent_s_change_lands_live_in_the_file_a_panel_has_open_as_its_mode_says(self):
         """A file a panel has open (and has told its backend so, edit/opened): an agent's filer_edit goes through the
         shared file, as the mode says -- Live, at once, written to the file; Review, a proposal, the file on disk as it
-        was -- and the guard sends its own edit tools to filer_edit; closed, the next is written on disk."""
+        was -- and the guard sends its own edit tools to filer_edit; closed, the next is still a proposal in Review (the
+        mode covers every file of its folder), and written on disk in Live."""
         s1 = self.seat()
         e1, d1, t1 = self.open(s1, 1)
         opened = lambda body: self.d.app_ask("filer", self.inst, "POST", "edit/opened", body,   # noqa: E731
@@ -212,7 +213,58 @@ class ServerTest(HomeBase):
         self.assertIn("proposed", call("read", {"path": self.path})["content"][0]["text"])
         self.assertEqual(opened({"path": self.path, "root": self.root, "open": False}), 200)
         got = call("write", {"path": self.path, "content": "on disk\n"})
+        self.assertIn("Proposed", got["content"][0]["text"])
+        self.assertIn("in the folder of the user's Filer", got["content"][0]["text"])
+        self.ask("POST", "mode", {"mode": "live"})
+        got = call("write", {"path": self.path, "content": "on disk\n"})
         self.assertIn("written on disk", got["content"][0]["text"])
+
+    def test_review_covers_every_file_of_its_folder_open_or_not(self):
+        """Review: an agent's change to a file no page has open is a proposal too -- the file opened for it by the
+        shared files, kept while it waits, the file on disk as it was until it is accepted -- read back with it in,
+        counted in the listing (`proposed`, a folder's of the files in it) and found by edit/proposals; its own edit
+        tools sent to filer_edit; a new file made at once. Hands off refuses every file of the folder; Live writes a
+        file open nowhere on disk, and lets its own tools."""
+        os.makedirs(os.path.join(self.root, "sub"))
+        inner = os.path.join(self.root, "sub", "b.md")
+        with open(inner, "w") as fh:
+            fh.write("Bee.\n")
+        self.assertTrue(self.d.in_task(self.inst, "c1"))      # an agent's call, as the gateway makes it
+        text = lambda tool, args: "".join(c.get("text", "") for c in self.d.tool(   # noqa: E731
+            "filer", self.inst, tool, args, caller="c1")["content"])
+        self.assertEqual(self.ask("POST", "mode", {"mode": "review"})[0], 200)     # no file open anywhere
+        said = text("edit", {"path": inner, "old_string": "Bee.", "new_string": "Bee, proposed."})
+        self.assertIn("Proposed", said)
+        self.assertIn("in the folder of the user's Filer", said)
+        with open(inner) as fh:
+            self.assertEqual(fh.read(), "Bee.\n")                        # until the user accepts
+        read = text("read", {"path": inner})
+        self.assertIn("In the folder of the user's Filer (Review)", read)
+        self.assertIn("Bee, proposed.", read)                            # its own, in
+        self.assertIn("filer_edit", self.d.guard("g", "c1", inner))      # its own Edit: pointed at filer_edit
+        self.assertIsNone(self.d.guard("g", "c2", inner))                # an agent not attached: its own tools
+        listing = self.ask("GET", f"edit/list?{urllib.parse.urlencode({'dir': self.root, 'root': self.root})}")[1]
+        self.assertEqual({e["name"]: e["proposed"] for e in listing["entries"]}, {"sub": 1, "a.md": 0})
+        found = lambda: self.ask("GET", f"edit/proposals?{urllib.parse.urlencode({'root': self.root})}")[1]["files"]   # noqa: E731
+        self.assertEqual(found(), [{"path": inner, "n": 1}])
+        status, state = self.ask("POST", "edit/settle_all", {"path": inner, "root": self.root, "take": "theirs",
+                                                             "channel": "c1"})
+        self.assertEqual(status, 200, state)
+        with open(inner) as fh:
+            self.assertEqual(fh.read(), "Bee, proposed.\n")              # accepted: on disk
+        told = [e["payload"]["text"] for e in self.d.events("filer", self.inst, ["context_stream"], channel="c1")]
+        self.assertIn("The user accepted the change you proposed", told[-1])
+        self.assertEqual(found(), [])
+        made = os.path.join(self.root, "notes.md")                       # a new file: nothing to propose a change to
+        self.assertIn("made at once", text("write", {"path": made, "content": "hi\n"}))
+        with open(made) as fh:
+            self.assertEqual(fh.read(), "hi\n")
+        self.ask("POST", "mode", {"mode": "handsoff"})
+        self.assertIn("Ask them first", text("edit", {"path": inner, "old_string": "Bee", "new_string": "Wasp"}))
+        self.assertIn("Hands off", self.d.guard("g", "c1", inner))
+        self.ask("POST", "mode", {"mode": "live"})                       # live: a file open nowhere, on disk
+        self.assertIsNone(self.d.guard("g", "c1", inner))
+        self.assertIn("written on disk", text("edit", {"path": inner, "old_string": "Bee", "new_string": "Wasp"}))
 
     def test_the_panel_s_code_is_served_by_its_backend_on_the_app_s_origin_not_the_dashboard_s(self):
         def got(path):

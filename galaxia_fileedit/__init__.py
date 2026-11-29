@@ -28,7 +28,7 @@ app's environment has Galaxia's copies, the ones it speaks with). Standard libra
 from . import chooser  # noqa: F401
 from .backend import FILE_TOOLS, MODES, ON_DISK, PANEL, USER, Changed, FileEdit, resolve  # noqa: F401
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 __all__ = ["FileEdit", "Changed", "MODES", "ON_DISK", "USER", "FILE_TOOLS", "PANEL", "resolve", "chooser",
            "__version__"]

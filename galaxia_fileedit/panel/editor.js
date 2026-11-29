@@ -17,7 +17,7 @@
 // this browser), a moment after each edit. The editor (CodeMirror and Yjs, vendor/editor.js) is loaded the first time a
 // file opens. A file that is not text -- an image, a PDF, a sound, a video, anything else -- is shown in its place, not
 // edited (editor-view.js).
-import { ago, avatarSrc, el, firstLine, galaxia, HUE_MAIN, ICONS, instanceId, MAC,
+import { ago, avatarSrc, el, firstLine, galaxia, get, HUE_MAIN, ICONS, instanceId, MAC,
   plural, post, shownTheme, state, statusOf, strokeIcon, tildePath, widthGrip } from "./page.js";
 import { ED_TREE_FOLDED_KEY, edBar, edFetchList, edFoldTree, edOpenTo, edRemember, edReveal,
   edTree, edTreeWire } from "./editor-tree.js";
@@ -264,6 +264,38 @@ export function edAvatars(writers, what) {
 export const edCredit = (writers, t) => writers.filter((w) => w.at >= t - ED_CREDIT[0] && w.at <= t + ED_CREDIT[1])
   .sort((a, b) => Math.abs(a.at - t) - Math.abs(b.at - t))[0] || null;
 export const edEntry = (path) => ((ed.lists.get(edDir(path)) || {}).entries || []).find((e) => e.name === edBase(path)) || null;
+// Agents' proposals waiting in a file (a folder's: in the files in it), open or not -- Review covers every file of the
+// folder: their count, on its row.
+export const edProposed = (n, dir) => n && !edPlainPart() ? el("span", { class: "mk pr", text: String(n),
+  title: dir ? `${plural(n, "proposed change")} waiting for you in this folder's files.`
+    : `${plural(n, "proposed change")} waiting for you. Open the file to review ${n === 1 ? "it" : "them"}.` }) : null;
+// The proposals waiting in files other than the one open, as the folder's listing counts them; the header's chip for
+// them, which opens the next of those files at its first. Kept from one header to the next (edKeep), as its other
+// controls are.
+function edProposedElsewhere(np) {
+  const got = ed.lists.get(ed.root);
+  const all = got && got.entries ? got.entries.reduce((n, e) => n + (e.proposed || 0), 0) : 0;
+  return Math.max(0, all - (np || 0));
+}
+function edProposedChip(np) {
+  const n = edPlainPart() ? 0 : edProposedElsewhere(np);
+  return n ? edKeep("pr-next", "button", { type: "button", class: "ed-status warn ed-pr-next", onclick: edNextProposed,
+    title: "Agents' proposed changes waiting in files you don't have open. Click to open the next one." },
+  `${plural(n, "proposal")} in other files`) : null;
+}
+async function edNextProposed() {
+  let got;
+  try { got = await get("edit/proposals", { root: ed.root }); } catch (e) { ed.err = e.message; edHead(); return; }
+  const files = (got.files || []).filter((f) => f.path !== ed.file);
+  if (!files.length) return;
+  const next = files.find((f) => ed.file && f.path > ed.file) || files[0];
+  await edShowFile(next.path);
+  for (let i = 0; i < 40; i++) {                     // its first proposal shown, once its state is in
+    const s = ed.s;
+    if (s && s.path === next.path && s.state && s.view) { edToConflict(s); return; }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
 
 // The tree: the folder's entries, and those of each folder opened in it; drawn again only when what it shows changed.
 export async function edList(dir, draw = true) {
@@ -829,13 +861,14 @@ async function edSettleAll(s, take) {
   catch (e) { s.err = e.message; }
   if (ed.s === s) { edConflicts(s); edHead(); }
 }
-// How an agent's change to a file open here lands, for the whole Editor (its backend's MODES): Live, at once (lines
-// you are editing asked about); Review, each change a proposal to accept or reject; Hands off, refused. Its agents are
-// told when it changes. A change made around its tools (a shell command's, a sync's) is taken as ED_ON_DISK says.
+// How an agent's change to a file of the folder lands, open here or not, for the whole Editor (its backend's MODES):
+// Live, at once (lines you are editing asked about); Review, each change a proposal to accept or reject; Hands off,
+// refused. Its agents are told when it changes. A change made around its tools (a shell command's, a sync's) is taken
+// as ED_ON_DISK says.
 const ED_MODES = [
   ["live", "Live", "Agents' changes apply as they come, in their colour, and are saved. You're asked only about lines you're editing."],
-  ["review", "Review", "Each agent change is a proposal to accept or reject, and reaches the file only when you accept."],
-  ["handsoff", "Hands off", "Agents can't change files open here and are told to ask you first."]];
+  ["review", "Review", "Each agent change to a file in this folder, open here or not, is a proposal to accept or reject. It reaches the file only when you accept."],
+  ["handsoff", "Hands off", "Agents can't change files in this folder and are told to ask you first."]];
 // How a change made outside the editor -- a sync's (Dropbox, Overleaf), a shell command's, another program's -- is
 // taken, for the whole Editor (its backend's ON_DISK): asked about everywhere, in the conflict zone only, or never.
 const ED_ON_DISK = [
@@ -847,9 +880,9 @@ const ED_ON_DISK = [
 function edModePick() {
   if (edPlainPart()) return null;                    // edited plain: no mode (plain.js)
   const now = ED_MODES.find((m) => m[0] === ed.mode) || ED_MODES[0];
-  ed.modePick ||= el("label", { class: "ed-mode-pick", title: `How agents' changes reach open files:\n${ED_MODES.map((m) => `${m[1]}: ${m[2]}`).join("\n")}` },
+  ed.modePick ||= el("label", { class: "ed-mode-pick", title: `How agents' changes reach this folder's files:\n${ED_MODES.map((m) => `${m[1]}: ${m[2]}`).join("\n")}` },
     el("span", { class: "lbl", text: "Agents:" }),
-    el("select", { "aria-label": "How agents' changes reach open files", onchange: (ev) => edSetMode(ev.target.value) },
+    el("select", { "aria-label": "How agents' changes reach this folder's files", onchange: (ev) => edSetMode(ev.target.value) },
       ...ED_MODES.map(([v, label]) => el("option", { value: v }, label))));
   const select = ed.modePick.querySelector("select");
   if (select.value !== now[0]) select.value = now[0];
@@ -1379,7 +1412,7 @@ export function edHead() {
   const s = ed.s;
   if (ed.v && ed.v.path === ed.file) return edViewHead(ed.v);
   if (!ed.file) {
-    edHeadPut([...edAddedLead(null), el("span", { class: "ed-hint", text: "Pick a file to open it." }),
+    edHeadPut([...edAddedLead(null), el("span", { class: "ed-hint", text: "Pick a file to open it." }), edProposedChip(0),
       ...edAddedParts("who", null), el("span", { class: "grow", style: "flex: 1" }), edModePick(), edOnDiskPick(), ...edAddedHead(null)].filter(Boolean));
     return;
   }
@@ -1418,7 +1451,7 @@ export function edHead() {
     np > 1 && !nb ? edKeep("all", "span", { class: "ed-all" },
       edKeep("all-accept", "button", { type: "button", title: "Accept all proposed changes and write them to disk. Their actors are told.", onclick: () => edSettleAll(s, "theirs") }, "Accept all"),
       edKeep("all-reject", "button", { type: "button", title: "Reject all proposed changes. Their actors are told.", onclick: () => edSettleAll(s, "mine") }, "Reject all")) : null,
-    zoned, by, ...edAddedParts("who", s), changed,
+    edProposedChip(np), zoned, by, ...edAddedParts("who", s), changed,
     s && s.note ? el("span", { class: "ed-status bad", text: s.note }) : null,
     edKeep("people", "span", { class: "ed-people" },
       ...others.map(([, v]) => el("span", { class: "ed-person", style: `--who: ${v.user.color}`, title: `${v.user.name} has it open`, text: v.user.name })),

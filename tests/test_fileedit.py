@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from filer_app import FILER, filer  # (Galaxia's first)
 from galaxia_app.testing import FakeGalaxia
@@ -106,6 +107,54 @@ class FileEditTest(unittest.TestCase):
         self.assertIn("Hands off", self.fake.guard(self.inst, self.path, "c1"))
         self.assertTrue(self.fake.tool(self.inst, "write", {"path": self.path, "content": "x"}, "c1")["isError"])
         self.assertEqual(self.post("mode", {"mode": "fast"})[0], 400)
+
+    def test_its_mode_covers_every_file_of_its_folder_open_there_or_not(self):
+        outside = os.path.join(os.path.realpath(self.tmp.name), "..", os.path.basename(self.tmp.name) + "-out.md")
+        outside = os.path.realpath(outside)                           # a file of no instance's folder
+        with open(outside, "w") as fh:
+            fh.write("out\n")
+        self.addCleanup(os.unlink, outside)
+        self.post("mode", {"mode": "review"})                           # no panel: the file open nowhere
+        got = self.fake.text(self.inst, "edit", {"path": self.path, "old_string": "one", "new_string": "two"}, "c1")
+        self.assertIn("Proposed", got)
+        self.assertIn("in the folder of the user's Filer", got)
+        self.assertEqual([(p, r, h, w) for p, r, h, w, _ in self.docs.puts], [(self.path, self.root, "propose", "two\n")])
+        with open(self.path) as fh:
+            self.assertEqual(fh.read(), "one\n")                         # until the user accepts
+        self.assertIn("In the folder of the user's Filer (Review)", self.fake.text(self.inst, "read", {"path": self.path}, "c1"))
+        self.assertIn("filer_edit", self.fake.guard(self.inst, self.path, "c1"))
+        made = os.path.join(self.root, "b.md")                          # a new file: made at once
+        self.assertIn("made at once", self.fake.text(self.inst, "write", {"path": made, "content": "b\n"}, "c1"))
+        self.assertTrue(os.path.isfile(made))
+        self.assertIn("written on disk", self.fake.text(self.inst, "edit", {"path": outside, "old_string": "out",
+                                                                             "new_string": "o"}, "c1"))
+        self.assertIsNone(self.fake.guard(self.inst, outside, "c1"))    # outside its folders: its own tools
+        self.post("mode", {"mode": "handsoff"})
+        self.assertIn("Hands off", self.fake.guard(self.inst, self.path, "c1"))
+        self.assertTrue(self.fake.tool(self.inst, "edit", {"path": self.path, "old_string": "one", "new_string": "1"},
+                                       "c1")["isError"])
+        self.post("mode", {"mode": "live"})                             # live: a file open nowhere, on disk
+        self.assertIsNone(self.fake.guard(self.inst, self.path, "c1"))
+        self.assertIn("written on disk", self.fake.text(self.inst, "edit", {"path": self.path, "old_string": "one",
+                                                                             "new_string": "1"}, "c1"))
+        self.assertEqual(len(self.docs.puts), 1)
+
+    def test_a_mode_set_while_the_stored_one_is_read_is_kept(self):
+        made = []
+        fake = FakeGalaxia(lambda galaxia: made.append(filer()(galaxia)), folder=FILER, docs=self.docs)
+        self.addCleanup(fake.close)
+        app, here = made[0], fake.galaxia.at(fake.open(folder=self.root))
+        read, done = here.events.read, []
+
+        def slow(types, *a, **kw):                      # the panel's ask, as the user picks Review meanwhile
+            got = read(types, *a, **kw)
+            if types == ["filer.mode"] and not done:
+                done.append(1)
+                app.set_mode(here, "review")
+            return got
+        with mock.patch.object(here.events, "read", side_effect=slow):
+            self.assertEqual(app.mode(here), "review")              # not the "live" read before it was set
+        self.assertEqual(app.mode(here), "review")
 
     def test_how_it_takes_changes_on_disk_is_kept_and_told_to_its_panels(self):
         self.assertEqual(self.fake.request(self.inst, "GET", "on_disk").status, 200)

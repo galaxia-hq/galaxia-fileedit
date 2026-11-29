@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "galaxia-fileedit"
-version = "0.1.1"
+version = "0.1.2"
 description = "a folder's files edited live with your actors: the editor Galaxia's apps build on (Files, LaTeX)"
 readme = "README.md"
 license = "MIT"

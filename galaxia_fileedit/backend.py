@@ -25,6 +25,8 @@ Its panel's requests, each a route (`galaxia.requests`), answered as JSON -- a r
     edit/text, put                                                  a file open plain: its text and version, and saved
                                                                     -- refused (409, "conflict") if it changed on disk
                                                                     since
+    edit/proposals                                                  the files with agents' proposals waiting, open
+                                                                    or not (the listing's `proposed`, folder by folder)
     mode                                                            its mode: GET it, POST {mode}
     on_disk                                                         how it takes changes on disk: GET it, POST {on_disk}
     files/changes                                                   an actor's changes to the file open
@@ -46,17 +48,21 @@ in the page alone, and saved whole -- no live document, no mode, no conflict zon
 since it was read is refused, for the reader to reload it or keep theirs (`edit/put`, `force`). Its agents then have
 only <app>_open (tools=("open",)), and no guard (guard=False).
 
-Its agents change files with its tools, not their own -- Claude Code's Edit and Write on a file open in one are
-refused (`guard`, Galaxia's edit_guard), pointing at <app>_edit. A file no instance of the app has open is read and
-written on disk, whatever the mode. One open in one is changed through the shared files, as its MODE says -- the
-strictest of the app's instances that have it open:
+Its agents change files with its tools, not their own. A file's MODE is that of the app's instances whose folder holds
+it -- open there or not -- and of those that have it open: the strictest of them. In review and handsoff, Claude Code's
+Edit and Write on any such file are refused (`guard`, Galaxia's edit_guard), pointing at <app>_edit; in live, on a file
+open in one. A file in no instance's folder, and open in none, is read and written on disk:
 
-    live        the change lands at once, in the agent's hue, and is written to the file; what meets the lines the
-                user is editing (the conflict zone) is held for them, in a box (docs.put "live")
-    review      each change a proposal, shown in place, the user accepting or rejecting it when they choose -- the
-                file on disk as it was until they accept (docs.put "propose"); the agent does not wait for them: it
-                carries on, reading the file with its proposals in, and is told what they chose when they do
-    handsoff    refused: the user is editing it, the agent to ask them first
+    live        the change lands at once and is written to the file -- shown in the agent's hue where the file is
+                open, and what meets the lines the user is editing (the conflict zone) held for them, in a box
+                (docs.put "live"); a file open nowhere, written on disk
+    review      each change a proposal, the user accepting or rejecting it when they choose -- the file on disk as it
+                was until they accept (docs.put "propose"), open or not: a file not open is opened for it by the shared
+                files, and stays open while its proposals wait (the tree counts them, and the header, for the files not
+                shown); the agent does not wait for them: it carries on, reading the file with its proposals in, and
+                is told what they chose when they do. A new file is made at once: there is nothing to propose a
+                change to
+    handsoff    refused: the user is editing in that folder, the agent to ask them first
 
 The mode is only of what its agents change through its tools. Whatever else changes the file on disk -- a shell
 command, another harness's edit tool, a sync (Dropbox's, Overleaf's), a co-author -- is taken as the instance's ON_DISK
@@ -182,7 +188,7 @@ class FileEdit:
     """An app's file editing, registered on its `galaxia` object (module doc). `called`: what its agents are told it
     is -- "the user's <called>" ("Files app", "LaTeX editor"); `tools`: the file tools its manifest names (all of
     FILE_TOOLS, or ("open",) for an app editing plain); `guard`: whether its agents' own edit tools are refused on a file
-    it has open (its manifest asking `edit_guard`)."""
+    of its folders, or open in it, as the mode says (its manifest asking `edit_guard`)."""
 
     def __init__(self, galaxia: Any, called: str = "editor", tools: Sequence[str] = FILE_TOOLS, guard: bool = True):
         self.galaxia, self.called, self.tools = galaxia, called, tuple(tools)
@@ -352,6 +358,10 @@ class FileEdit:
         def settle_all(here, body):
             return self._settle(_bound(here), _obj(body), every=True)
 
+        @get("edit/proposals")                      # the files with agents' proposals waiting, open or not
+        def proposals(here, query):
+            return {"files": self._proposals(_bound(here), query.get("root", ""))}
+
         @get("mode")
         def mode(here, query):
             return {"mode": self.mode(_bound(here)), "modes": list(MODES)}
@@ -423,14 +433,14 @@ class FileEdit:
         except GalaxiaError:
             pass
         edit, write, read = self.tool("edit"), self.tool("write"), self.tool("read")
-        said = {"live": f"Live: your edits to files open there ({edit}, {write}) land at once, shown to the user as "
-                        f"they land, and are written to the file; one to lines the user is editing is held for them "
-                        f"to settle.",
-                "review": f"Review: your edits to files open there ({edit}, {write}) are proposals the user accepts "
-                          f"or rejects in their own time -- propose and carry on with your task, without waiting for "
-                          f"them. The file on disk changes only when they accept; {read} shows your proposals in, so "
-                          f"your next edits build on them.",
-                "handsoff": f"Hands off: do not change files open there; ask the user first ({edit} and {write} "
+        said = {"live": f"Live: your edits to files in its folder ({edit}, {write}) land at once, and are written to "
+                        f"the file -- shown to the user as they land where they have it open; one to lines the user "
+                        f"is editing is held for them to settle.",
+                "review": f"Review: your edits to files in its folder, open there or not ({edit}, {write}), are "
+                          f"proposals the user accepts or rejects in their own time -- propose and carry on with your "
+                          f"task, without waiting for them. The file on disk changes only when they accept; {read} "
+                          f"shows your proposals in, so your next edits build on them.",
+                "handsoff": f"Hands off: do not change files in its folder; ask the user first ({edit} and {write} "
                             f"refuse them)."}[mode]
         for channel in here.agents.attached():
             if channel not in self.used:
@@ -491,22 +501,32 @@ class FileEdit:
             out.append((here, root))
         return out
 
-    def file_mode(self, real: str) -> Optional[str]:
-        """How an agent's change to the file lands: the strictest mode of those that have it open; None, none has it
-        open (its tools write the file on disk)."""
-        modes = [self.mode(h) for h, _ in self._open_in(real)]
-        return max(modes, key=MODES.index) if modes else None
+    def _covering(self, real: str) -> List[Here]:
+        """The app's open instances whose folder holds the file, open there or not."""
+        out = []
+        for i in self.galaxia.instances.list():
+            here = self.galaxia.at(i)
+            top = os.path.realpath(here.instance.folder) if here.instance.folder else ""
+            if top and (real == top or real.startswith(top.rstrip("/") + "/")):
+                out.append(here)
+        return out
 
-    # -- its agents' own edit tools, on a file open in it
+    def file_mode(self, real: str) -> Optional[str]:
+        """How an agent's change to the file lands: the strictest mode of the instances that have it open or whose
+        folder holds it; None, none (its tools write the file on disk)."""
+        return self._where(real)[0]
+
+    # -- its agents' own edit tools, on a file in its folder or open in it
 
     def guard(self, here: Here, path: str, caller: Caller) -> Optional[str]:
         real = os.path.realpath(os.path.expanduser(path or ""))
-        mode = self.file_mode(real)
-        if mode is None:
-            return None
+        mode, _, shown = self._where(real)
+        if mode is None or (mode == "live" and not shown):
+            return None                             # its own tools: the file on disk, as theirs would
+        where = self._said_where(shown)
         if mode == "handsoff":
-            return f"{path} is open in the user's {self.called}, set to Hands off: do not change it; ask the user first."
-        return (f"{path} is open in the user's {self.called}: change it with {self.tool('edit')} (or "
+            return f"{path} is {where}, set to Hands off: do not change it; ask the user first."
+        return (f"{path} is {where}: change it with {self.tool('edit')} (or "
                 f"{self.tool('write')} for the whole file) instead, so your change goes through it"
                 + (" -- shown to the user as it lands." if mode == "live" else
                    " -- it is set to Review: your change is a proposal the user reviews in their own time, and you "
@@ -536,25 +556,67 @@ class FileEdit:
             p = os.path.join(base, p)
         return os.path.realpath(p)
 
-    def _where(self, real: str) -> Tuple[Optional[str], Optional[str]]:
-        """(mode, root) of the file: as those that have it open open it, else (None, None) -- not open in one."""
-        got = self._open_in(real)
+    def _where(self, real: str) -> Tuple[Optional[str], Optional[str], bool]:
+        """(mode, root, shown) of the file: the strictest mode of the instances that have it open and of those whose
+        folder holds it, the folder it is opened under (a page's, else the instance's), and whether a page has it
+        open -- (None, None, False): none."""
+        got = [(self.mode(h), root) for h, root in self._open_in(real)]
+        shown = bool(got)
+        got += [(self.mode(h), os.path.realpath(h.instance.folder)) for h in self._covering(real)]
         if not got:
-            return None, None
-        return max((self.mode(h) for h, _ in got), key=MODES.index), got[0][1]
+            return None, None, False
+        return max((m for m, _ in got), key=MODES.index), got[0][1], shown
+
+    def _said_where(self, shown: bool) -> str:
+        """Where a file is, as its agents are told: open in the user's app, or in its folder."""
+        return f"open in the user's {self.called}" if shown else f"in the folder of the user's {self.called}"
+
+    @staticmethod
+    def _shared_open(here: Here, real: str, root: str) -> bool:
+        """Whether the shared files have the file open now (a page has it, or proposals wait in it)."""
+        try:
+            here.docs.state(real, root)
+        except GalaxiaError:
+            return False
+        return True
+
+    @staticmethod
+    def _proposals(here: Here, root: str) -> List[dict]:
+        """The files under `root` with agents' proposals waiting, open or not: [{path, n}], by path -- found folder by
+        folder, through the listing's `proposed` (a folder's: in the files in it), into the folders with some."""
+        out, dirs = [], [root]
+        while dirs:
+            folder = dirs.pop()
+            try:
+                got = here.docs.listing(folder, root)
+            except GalaxiaError:
+                continue
+            for e in got.get("entries") or []:
+                n = int(e.get("proposed") or 0)
+                if n:
+                    p = os.path.join(folder, e["name"])
+                    if e.get("dir"):
+                        dirs.append(p)
+                    else:
+                        out.append({"path": p, "n": n})
+        return sorted(out, key=lambda f: f["path"])
 
     def _tool_read(self, here: Here, args: dict, caller: Caller) -> ToolResult:
         real = self._path(here, args, caller)
-        mode, root = self._where(real)
+        mode, root, shown = self._where(real)
         note = ""
-        if mode is not None:
+        if mode is not None and not shown and (mode != "review" or not self._shared_open(here, real, root)):
+            text = _read_file(real)                 # open nowhere, and no proposal waiting in it: as on disk
+        elif mode is not None:
             text = here.docs.view(real, root, channel=caller.channel if mode == "review" else None)
             mine = sum(1 for c in here.docs.state(real, root)["conflicts"] if self._held_by(c, caller.channel))
-            note = (f"Open in the user's {self.called} ({MODE_SAID[mode]}): as it is there, with what they typed and "
-                    f"have not saved" + (f"; your {mine} change{'s' if mine != 1 else ''} waiting for them shown in"
-                                         if mine and mode == "review" else
-                                         f"; {mine} change{'s' if mine != 1 else ''} of yours held for them, not in"
-                                         if mine else "") + ".")
+            where = self._said_where(shown)
+            note = (f"{where[0].upper()}{where[1:]} ({MODE_SAID[mode]}): "
+                    + ("as it is there, with what they typed and have not saved" if shown else "as it is on disk")
+                    + (f"; your {mine} change{'s' if mine != 1 else ''} waiting for them shown in"
+                       if mine and mode == "review" else
+                       f"; {mine} change{'s' if mine != 1 else ''} of yours held for them, not in"
+                       if mine else "") + ".")
         else:
             text = _read_file(real)
         lines = text.splitlines()
@@ -584,7 +646,7 @@ class FileEdit:
             n = text.count(old)
             if n == 0:
                 raise Invalid(f"old_string is not in {real}" + (f" as it is in the {self.called}: read it again"
-                                                                if self._where(real)[0] else ""))
+                                                                if self._where(real)[2] else ""))
             if n > 1 and not every:
                 raise Invalid(f"old_string is in {real} {n} times: give more of the lines around it to say which, "
                               f"or replace_all")
@@ -601,21 +663,24 @@ class FileEdit:
     def _change(self, here: Here, real: str, edited, caller: Caller, create: bool = False) -> ToolResult:
         """An agent's change to the file -- `edited(text)`, the whole of it as the agent wants it -- as its mode says
         (module doc)."""
-        mode, root = self._where(real)
-        if mode is None:                            # none has it open: on disk
-            exists = os.path.isfile(real)
-            if not exists and not create:
+        mode, root, shown = self._where(real)
+        if mode == "handsoff":
+            raise Invalid(f"{real} is {self._said_where(shown)}, set to Hands off: they are editing there. Ask them "
+                          f"first.")
+        exists = os.path.isfile(real)
+        if mode is None or (mode == "live" and not shown) or (not exists and not shown):   # on disk: open nowhere,
+            if not exists and not create:                                                  # or a new file
                 raise Invalid(f"{real}: no such file ({self.tool('write')} makes one)")
             text = _read_file(real) if exists else ""
             wanted = edited(text)
             if len(wanted.encode("utf-8")) > MAX_WRITE:
                 raise Invalid(f"too large: the most it writes is {MAX_WRITE} bytes")
             _write_file(real, wanted)
+            if mode == "review":                    # a new file: nothing in it to propose a change to
+                return ToolResult.text(f"Made {real}: a new file, so it is made at once, though the user's "
+                                       f"{self.called} is set to Review. Tell the user you made it.")
             return ToolResult.text(f"{'Wrote' if exists else 'Made'} {real}: the user doesn't have it open, so it is "
                                    f"written on disk.")
-        if mode == "handsoff":
-            raise Invalid(f"{real} is open in the user's {self.called}, set to Hands off: they are editing it. Ask "
-                          f"them first.")
         how = "propose" if mode == "review" else "live"
         seen = here.docs.view(real, root, channel=caller.channel if how == "propose" else None)
         wanted = edited(seen)
@@ -626,7 +691,7 @@ class FileEdit:
         if how == "propose":
             n = len(got["proposed"])
             return ToolResult.text(
-                f"Proposed: {real} is open in the user's {self.called}, set to Review, so your change is a proposal "
+                f"Proposed: {real} is {self._said_where(shown)}, set to Review, so your change is a proposal "
                 f"there ({n} of yours in this file now). Do not wait for the user: carry on with your task. They "
                 f"review proposals in their own time, and you are told what they choose when they do. Your next edits "
                 f"build on it ({self.tool('read')} shows the file with your proposals in); until they accept, the "
