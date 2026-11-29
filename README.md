@@ -73,8 +73,8 @@ pnpm through corepack):
 
 ```sh
 python3 -m venv .venv && . .venv/bin/activate
-pip install -e "../Galaxia[dashboard]"          # a checkout of Galaxia
-python -m application_layer.server.page_build  # its dashboard's page, which the tests serve
+pip install -e "../Galaxia[platform]"           # a checkout of Galaxia
+python -m application_layer.server.page_build  # its platform's page, which the tests serve
 pip install -e .
 corepack pnpm install --frozen-lockfile
 corepack pnpm exec playwright install chromium firefox webkit

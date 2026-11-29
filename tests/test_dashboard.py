@@ -13,7 +13,7 @@ import urllib.parse
 import urllib.request
 
 from filer_app import FILER  # (Galaxia's first)
-from application_layer.testing import Dashboard, HomeBase, Panel
+from application_layer.testing import HomeBase, Panel, Platform
 
 import galaxia_fileedit
 
@@ -39,7 +39,7 @@ class ServedTest(HomeBase):
         self.svg = os.path.join(self.root, "d.svg")
         with open(self.svg, "w") as fh:
             fh.write('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
-        self.d = Dashboard(apps=[FILER]).within(self)
+        self.d = Platform(apps=[FILER]).within(self)
         self.inst = self.d.open("filer", "g", self.root)
         self.url = self.d.origin("filer")                              # the app's own origin: its port (app_ports.py)
         self.app = self.url[len("http://"):]
@@ -101,7 +101,7 @@ class ServerTest(HomeBase):
         self.path = os.path.join(self.root, "a.md")
         with open(self.path, "w") as fh:
             fh.write("# Title\n\nBody.\n")
-        self.d = Dashboard(apps=[FILER]).within(self)
+        self.d = Platform(apps=[FILER]).within(self)
         self.inst = self.d.open("filer", "g", self.root)
         self.origin = self.d.origin("filer")                           # its own port (app_ports.py)
         self.port = int(self.origin.rsplit(":", 1)[1])

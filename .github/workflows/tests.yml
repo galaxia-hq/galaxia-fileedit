@@ -70,9 +70,9 @@ jobs:
         with:
           node-version: "22"
       - run: corepack enable
-      - name: Galaxia installed, with the dashboard's dependencies
-        run: pip install -e "../galaxia[dashboard]"
-      - name: Build the dashboard's page (its tests serve it)
+      - name: Galaxia installed, with the platform's dependencies (ag and harness_kit with it)
+        run: pip install -e "../galaxia[platform]"
+      - name: Build the platform's page (its tests serve it)
         run: python -m application_layer.server.page_build
       - name: This library, installed
         run: pip install -e .
