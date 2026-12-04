@@ -8,7 +8,9 @@ import base64
 import os
 import queue
 import random
+import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -881,6 +883,83 @@ class StreamTest(RoomBase):
         self.assertEqual((editors.rooms, editors.thread), ({}, None))    # closed, and no more looks
         editors.join(self.path, self.root, "p1", 1)
         self.assertIsNotNone(editors.thread)                             # opened again: looked at again
+
+
+def large_text(lines: int) -> str:
+    """A text of `lines` lines, as prose's: most different, every fourth blank and some a fence (lines that repeat:
+    what makes a diff slow)."""
+    return "".join("\n" if i % 4 == 3 else "```\n" if i % 9 == 5 else f"line {i} {'word ' * (i % 23)}\n"
+                   for i in range(lines))
+
+
+class LargeMergeTest(unittest.TestCase):
+    """A large file's change on disk merged on the looks' thread (LiveDocs.look), the calls made meanwhile not held for
+    it -- a folder's listing filled in, another open file's state: only the file merged waits (its room's lock). Slower
+    meanwhile, as they share the interpreter's lock with the merge (each release of it, a call's system calls, the
+    merge's for up to sys.getswitchinterval()), but each a fraction of the merge. Galaxia's platform had this test while
+    it kept the live documents (its tests/test_platform_ts.py, LargeMergeTest: its home read while a worker merged a
+    file)."""
+
+    LINES = 10_000                                   # 445 KB: about 2 s of merging here
+
+    def test_a_large_merge_does_not_hold_the_other_calls(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = os.path.realpath(tmp.name)
+        big, small = os.path.join(root, "big.md"), os.path.join(root, "small.md")
+        text = large_text(self.LINES)
+        for path, what in ((big, text), (small, "a\n")):
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(what)
+        editors = livedocs.LiveDocs(poll=0.02)
+        self.addCleanup(editors.close)
+        opened = editors.open(big, root, "p1", 1)
+        frames = iter(opened)
+        self.assertEqual(next(frames)[0]["name"], "init")
+        editors.join(small, root, "p2", 2)
+
+        def call() -> float:
+            start = time.perf_counter()
+            got = editors.listed({"entries": [{"name": "big.md"}, {"name": "small.md"}]}, root, root,
+                                 lambda dirs, since: {})
+            pages = [e["pages"] for e in got["entries"]] + [editors.state(small, root)["pages"]]
+            if pages != [1, 1, 1]:
+                wrong.append(pages)
+            return time.perf_counter() - start
+
+        wrong: list = []
+        for _ in range(3):
+            call()                                                       # (warm)
+        took: list = []
+        done = threading.Event()
+
+        def calls() -> None:
+            while not done.is_set():
+                took.append(call())
+                time.sleep(0.005)
+
+        with open(big, "w", encoding="utf-8") as fh:
+            fh.write(text.replace(f"line {self.LINES - 100} ", f"line {self.LINES - 100} changed on disk ", 1))
+        start = time.perf_counter()
+        t = threading.Thread(target=calls)
+        t.start()
+        late = threading.Timer(120, opened.close)                        # no merge by then: the stream ended
+        late.start()
+        try:
+            for head, _ in frames:
+                if head["name"] == "update" and head["value"].get("disk"):
+                    break
+        finally:
+            late.cancel()
+            done.set()
+            t.join()
+        merged_in = time.perf_counter() - start
+        print(f"\n  a {len(text.encode()) // 1000} KB file's change merged in {merged_in:.2f} s; meanwhile {len(took)} "
+              f"calls, the slowest {max(took) * 1000:.0f} ms", file=sys.stderr)
+        self.assertIn("changed on disk", editors.view(big, root))
+        self.assertEqual(wrong, [])
+        self.assertGreater(len(took), 3)                                 # made while it merged
+        self.assertLess(max(took), merged_in / 3)                        # (held for it: as long as it)
 
 
 if __name__ == "__main__":
