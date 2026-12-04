@@ -1,7 +1,7 @@
-# The file editor's tests, against Galaxia checked out from its repository (Galaxia's application_layer/testing/README.md):
+# The file editor's tests, against Galaxia checked out from its repository (Galaxia's galaxia/testing/README.md):
 # its Python tests (tests/, unittest: FileEdit on Galaxia's FakeGalaxia, and through a dashboard of Galaxia's test
 # harness), its test app Filer's backend checked against the protocol (galaxia_app's conformance), its panel linted
-# (application_layer.testing.lint_panels: its modules, and Filer's page importing them as its backend serves them), and
+# (galaxia.testing.lint_panels: its modules, and Filer's page importing them as its backend serves them), and
 # its browser tests in Chromium, Firefox and WebKit on a dashboard of Galaxia's test home with Filer installed
 # (playwright.config.ts).
 #
@@ -70,10 +70,11 @@ jobs:
         with:
           node-version: "22"
       - run: corepack enable
-      - name: Galaxia installed, with the platform's dependencies (ag and harness_kit with it)
-        run: pip install -e "../galaxia[platform]"
-      - name: Build the platform's page (its tests serve it)
-        run: python -m application_layer.server.page_build
+      - name: Galaxia installed (its agent layer, its test harness and galaxia_app with it)
+        run: pip install -e ../galaxia
+      - name: Build Galaxia's platform, its page and its shipped apps (its tests serve them)
+        working-directory: galaxia
+        run: node build.mjs # its workspace's packages installed from its lockfile first, then built
       - name: This library, installed
         run: pip install -e .
       - name: Its Node packages, from its lockfile
@@ -85,7 +86,7 @@ jobs:
         run: python -m galaxia_app.conformance --app tests/filer -- python -m filer.backend
       - name: Its panel linted (Galaxia's panel lint)
         run: >-
-          python -m application_layer.testing.lint_panels --app tests/filer
+          python -m galaxia.testing.lint_panels --app tests/filer
           --served /api/fileedit/=galaxia_fileedit/panel --modules galaxia_fileedit/panel
       - name: Its browser tests
         env:

@@ -13,7 +13,7 @@ import urllib.parse
 import urllib.request
 
 from filer_app import FILER  # (Galaxia's first)
-from application_layer.testing import HomeBase, Panel, Platform
+from galaxia.testing import HomeBase, Panel, Platform
 
 import galaxia_fileedit
 

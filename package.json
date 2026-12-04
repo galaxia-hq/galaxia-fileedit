@@ -1,7 +1,7 @@
 {
   "name": "galaxia-fileedit",
   "private": true,
-  "description": "The file editor's browser tests, on its test app Filer, run as an app's own repository runs them (Galaxia's application_layer/testing/README.md); its panel's build is panel-src/'s own",
+  "description": "The file editor's browser tests, on its test app Filer, run as an app's own repository runs them (Galaxia's galaxia/testing/README.md); its panel's build is panel-src/'s own",
   "type": "module",
   "packageManager": "pnpm@12.16.1",
   "scripts": {

@@ -1,10 +1,10 @@
 """Filer (tests/filer/), the test app this library's own tests use: its folder, and its backend's setup (loaded from
 its package's file, filer/backend.py, as its process runs it). Galaxia's own (and its galaxia_app) imported first, as
-an app's repository's tests import it (Galaxia's application_layer/testing/README.md)."""
+an app's repository's tests import it (Galaxia's galaxia/testing/README.md)."""
 import importlib.util
 import os
 
-import application_layer.testing  # noqa: F401 - Galaxia's (and its galaxia_app) first
+import galaxia.testing  # noqa: F401 - Galaxia's (and its galaxia_app) first
 
 FILER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "filer")
 

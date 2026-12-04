@@ -1,4 +1,4 @@
-// The file editor's browser tests, as an app's own repository runs them (Galaxia's application_layer/testing/README.md):
+// The file editor's browser tests, as an app's own repository runs them (Galaxia's galaxia/testing/README.md):
 // a dashboard of an installed Galaxia, on its test home, with the test app Filer installed and no other (`serve --app
 // tests/filer`: FileEdit alone, as the Files app and the LaTeX editor build on it), and Galaxia's Playwright helpers
 // linked in at e2e/galaxia (`e2e_path --link`). GALAXIA_PYTHON: the Python Galaxia and this library are installed in
@@ -10,7 +10,7 @@ const PYTHON = process.env.GALAXIA_PYTHON || "python3";
 const PORT = Number(process.env.GALAXIA_E2E_PORT || 47951);
 execFileSync(PYTHON, [
   "-m",
-  "application_layer.testing.e2e_path",
+  "galaxia.testing.e2e_path",
   "--link",
   "e2e/galaxia",
 ]);
@@ -39,7 +39,7 @@ export default defineConfig({
     { name: "webkit", use: { ...devices["Desktop Safari"], ...USE } },
   ],
   webServer: {
-    command: `${PYTHON} -m application_layer.testing.serve --app tests/filer --port ${PORT}`,
+    command: `${PYTHON} -m galaxia.testing.serve --app tests/filer --port ${PORT}`,
     url: `http://127.0.0.1:${PORT}/api/home`,
     reuseExistingServer: false,
     timeout: 120_000,

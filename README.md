@@ -63,7 +63,7 @@ edStart();
 Galaxia's panel lint follows those imports into the installed package when told where it is:
 
 ```sh
-python -m application_layer.testing.lint_panels --served "/api/fileedit/=$(python -c 'import galaxia_fileedit; print(galaxia_fileedit.PANEL)')"
+python -m galaxia.testing.lint_panels --served "/api/fileedit/=$(python -c 'import galaxia_fileedit; print(galaxia_fileedit.PANEL)')"
 ```
 
 ## Develop
@@ -73,8 +73,8 @@ pnpm through corepack):
 
 ```sh
 python3 -m venv .venv && . .venv/bin/activate
-pip install -e "../Galaxia[platform]"           # a checkout of Galaxia
-python -m application_layer.server.page_build  # its platform's page, which the tests serve
+pip install -e ../Galaxia                       # a checkout of Galaxia
+(cd ../Galaxia && node build.mjs)               # its platform's page, which the tests serve
 pip install -e .
 corepack pnpm install --frozen-lockfile
 corepack pnpm exec playwright install chromium firefox webkit
@@ -98,7 +98,7 @@ With the venv active:
 ```sh
 python -m unittest discover -s tests                                          # its Python tests
 python -m galaxia_app.conformance --app tests/filer -- python -m filer.backend   # its test app against the protocol
-python -m application_layer.testing.lint_panels --app tests/filer \
+python -m galaxia.testing.lint_panels --app tests/filer \
   --served /api/fileedit/=galaxia_fileedit/panel --modules galaxia_fileedit/panel   # its panel, linted
 corepack pnpm e2e                                                             # its browser tests: Chromium, Firefox, WebKit
 ```
