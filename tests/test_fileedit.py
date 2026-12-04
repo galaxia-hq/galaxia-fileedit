@@ -1,33 +1,32 @@
 """The library's backend, FileEdit (the test app Filer's, tests/filer/), alone against the fake Galaxia: which
 files its panels have open (`edit/opened`), what its agents' tools and the guard on their own edit tools do with a file
-open or not, its mode and how it takes changes on disk -- each told to its panels, and its mode to its agents."""
+open or not -- through its own live documents -- its mode and how it takes changes on disk, each told to its panels,
+and its mode to its agents; and a file opened live by its panels, over their streams (edit/open), each panel an editor
+of its own."""
+import base64
 import json
 import os
+import queue
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
 from filer_app import FILER, filer  # (Galaxia's first)
 from galaxia_app.testing import FakeGalaxia
+from galaxia_interface.errors import GalaxiaError
+from pycrdt import Doc, Text
 
 from galaxia_fileedit import chooser
 
 
-class Docs:
-    """The shared files, as far as an agent's change reaches them: the file as the pages have it, and what was put."""
-
-    def __init__(self, text: str):
-        self.text, self.puts = text, []
-
-    def view(self, path, root, channel=None):
-        return self.text
-
-    def state(self, path, root):
-        return {"conflicts": []}
-
-    def put(self, path, root, seen, wanted, by, how):
-        self.puts.append((path, root, how, wanted, by))
-        return {"landed": [1] if how == "live" else [], "held": [], "proposed": [1] if how == "propose" else []}
+def made(test, **kw):
+    """FakeGalaxia with Filer, and Filer's FileEdit -- closed after the test."""
+    apps = []
+    fake = FakeGalaxia(lambda galaxia: apps.append(filer()(galaxia)), folder=FILER, **kw)
+    test.addCleanup(fake.close)
+    test.addCleanup(apps[0].close)
+    return fake, apps[0]
 
 
 class FileEditTest(unittest.TestCase):
@@ -38,11 +37,19 @@ class FileEditTest(unittest.TestCase):
         self.path = os.path.join(self.root, "a.md")
         with open(self.path, "w") as fh:
             fh.write("one\n")
-        self.docs = Docs("one\n")
-        self.fake = FakeGalaxia(filer(), folder=FILER, docs=self.docs)
-        self.addCleanup(self.fake.close)
+        self.fake, self.app = made(self)
         self.inst = self.fake.open(folder=self.root)
         self.fake.attach(self.inst, "c1")
+
+    def disk(self, path=None) -> str:
+        with open(path or self.path) as fh:
+            return fh.read()
+
+    def held(self) -> list:
+        """The actors' changes held in the file's live document: (its lines, the actor's, why, who, through what)."""
+        room = self.app.live.rooms.get(self.path)
+        return [(c.base, c.theirs, c.agent["why"], c.agent["channel"], c.agent["via"])
+                for c in (room.conflicts.values() if room else ()) if c.agent]
 
     def post(self, route, body):
         r = self.fake.request(self.inst, "POST", route, body=json.dumps(body).encode())
@@ -54,18 +61,20 @@ class FileEditTest(unittest.TestCase):
                                                                       "open": open_}, panel=panel)
         return r.status, json.loads(r.body)
 
-    def test_a_file_its_panel_has_open_is_changed_through_the_shared_files_and_its_agents_own_tools_sent_there(self):
+    def test_a_file_its_panel_has_open_is_changed_through_its_live_document_and_its_agents_own_tools_sent_there(self):
         self.assertIsNone(self.fake.guard(self.inst, self.path, "c1"))       # none has it open: on disk, theirs
         got = self.fake.text(self.inst, "edit", {"path": self.path, "old_string": "one", "new_string": "1"}, "c1")
         self.assertIn("written on disk", got)
-        self.assertEqual(self.docs.puts, [])
+        self.assertEqual(self.app.live.rooms, {})                           # no live document for it
         self.fake.panels[self.inst.id] = 1
         self.assertEqual(self.opened(), (200, {"on_disk": "zone"}))
         self.assertIn("filer_edit", self.fake.guard(self.inst, self.path, "c1"))
-        got = self.fake.text(self.inst, "edit", {"path": self.path, "old_string": "one", "new_string": "two"}, "c1")
+        got = self.fake.text(self.inst, "edit", {"path": self.path, "old_string": "1", "new_string": "two"}, "c1")
         self.assertIn("open in the user's Filer", got)
-        self.assertEqual([(p, h, w, b["channel"], b["via"]) for p, _, h, w, b in self.docs.puts],
-                         [(self.path, "live", "two\n", "c1", "filer")])
+        self.assertIn("written to the file", got)
+        state = self.app.live.state(self.path, self.root)                   # landed in its live document, in its hue
+        self.assertEqual([m["channel"] for m in state["marks"]], ["c1"])
+        self.assertEqual((self.app.live.view(self.path, self.root), self.disk()), ("two\n", "two\n"))
         self.fake.panels[self.inst.id] = 0                                  # its panels gone without saying so
         self.assertIsNone(self.fake.guard(self.inst, self.path, "c1"))
         self.fake.panels[self.inst.id] = 1
@@ -102,7 +111,8 @@ class FileEditTest(unittest.TestCase):
         self.assertIn("Review", told[0]["payload"]["text"])
         got = self.fake.text(self.inst, "write", {"path": self.path, "content": "new\n"}, "c1")
         self.assertIn("Proposed", got)
-        self.assertEqual(self.docs.puts[-1][2], "propose")
+        self.assertEqual(self.held(), [("one\n", "new\n", "approve", "c1", "filer")])
+        self.assertEqual(self.disk(), "one\n")                               # until the user accepts
         self.post("mode", {"mode": "handsoff"})
         self.assertIn("Hands off", self.fake.guard(self.inst, self.path, "c1"))
         self.assertTrue(self.fake.tool(self.inst, "write", {"path": self.path, "content": "x"}, "c1")["isError"])
@@ -118,10 +128,11 @@ class FileEditTest(unittest.TestCase):
         got = self.fake.text(self.inst, "edit", {"path": self.path, "old_string": "one", "new_string": "two"}, "c1")
         self.assertIn("Proposed", got)
         self.assertIn("in the folder of the user's Filer", got)
-        self.assertEqual([(p, r, h, w) for p, r, h, w, _ in self.docs.puts], [(self.path, self.root, "propose", "two\n")])
-        with open(self.path) as fh:
-            self.assertEqual(fh.read(), "one\n")                         # until the user accepts
-        self.assertIn("In the folder of the user's Filer (Review)", self.fake.text(self.inst, "read", {"path": self.path}, "c1"))
+        self.assertEqual(self.held(), [("one\n", "two\n", "approve", "c1", "filer")])   # opened for it, held there
+        self.assertEqual(self.disk(), "one\n")                         # until the user accepts
+        read = self.fake.text(self.inst, "read", {"path": self.path}, "c1")
+        self.assertIn("In the folder of the user's Filer (Review)", read)
+        self.assertIn("two", read)                                      # its own proposal, in
         self.assertIn("filer_edit", self.fake.guard(self.inst, self.path, "c1"))
         made = os.path.join(self.root, "b.md")                          # a new file: made at once
         self.assertIn("made at once", self.fake.text(self.inst, "write", {"path": made, "content": "b\n"}, "c1"))
@@ -137,13 +148,12 @@ class FileEditTest(unittest.TestCase):
         self.assertIsNone(self.fake.guard(self.inst, self.path, "c1"))
         self.assertIn("written on disk", self.fake.text(self.inst, "edit", {"path": self.path, "old_string": "one",
                                                                              "new_string": "1"}, "c1"))
-        self.assertEqual(len(self.docs.puts), 1)
+        self.assertEqual(self.disk(), "1\n")
+        self.assertEqual(len(self.held()), 1)                           # its proposal still waits, nothing more put
 
     def test_a_mode_set_while_the_stored_one_is_read_is_kept(self):
-        made = []
-        fake = FakeGalaxia(lambda galaxia: made.append(filer()(galaxia)), folder=FILER, docs=self.docs)
-        self.addCleanup(fake.close)
-        app, here = made[0], fake.galaxia.at(fake.open(folder=self.root))
+        fake, app = made(self)
+        here = fake.galaxia.at(fake.open(folder=self.root))
         read, done = here.events.read, []
 
         def slow(types, *a, **kw):                      # the panel's ask, as the user picks Review meanwhile
@@ -181,6 +191,150 @@ class FileEditTest(unittest.TestCase):
         self.assertIsNone(json.loads(r.body)["choose"])
         r = self.fake.request(None, "GET", "mode")
         self.assertEqual(r.status, 404)
+
+
+class Frames:
+    """A panel's stream of a file (edit/open), read as it comes: each event (name, value) -- its value with its Yjs
+    update (the frame's data) in it, as the panel reads it."""
+
+    def __init__(self, r):
+        self.status, self.got = r.status, queue.Queue()
+
+        def read():
+            try:
+                for head, data in r.stream:
+                    value = dict(head.get("value") or {})
+                    if data is not None:
+                        value["update"] = data
+                    self.got.put((head.get("name"), value))
+            except GalaxiaError:                    # (the fake closed as the test ends)
+                pass
+            finally:
+                self.got.put(None)
+        threading.Thread(target=read, daemon=True).start()
+
+    def next(self, name=None, timeout=5.0):
+        """The next event of `name` (any: None) -> its value; None: the stream ended."""
+        while True:
+            item = self.got.get(timeout=timeout)
+            if item is None:
+                return None
+            if name is None or item[0] == name:
+                return item[1]
+
+
+class Folder:
+    """Galaxia's listing of a folder, as it is once it has no live documents: its room fields nothing."""
+
+    def listing(self, dir, root, since=None):  # noqa: A002 - the definition's name
+        return {"dir": dir, "entries": [{"name": n, "dir": os.path.isdir(os.path.join(dir, n)), "pages": 0,
+                                         "dirty": False, "conflicts": 0, "proposed": 0, "waiting": []}
+                                        for n in sorted(os.listdir(dir))]}
+
+    def writers(self, dirs, since):
+        return {}
+
+
+class LiveTest(unittest.TestCase):
+    """A file opened live by the app's panels, over their own streams from its backend (edit/open): each panel a seat of
+    its own, its edits, cursor and hold sent by its requests (edit/update, edit/aware, edit/hold) -- two panels edit it
+    together -- and a panel gone, out of it; the listing says which files are open, and unsaved."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = os.path.realpath(self.tmp.name)
+        self.path = os.path.join(self.root, "a.md")
+        with open(self.path, "w") as fh:
+            fh.write("# Title\n\nBody.\n")
+        self.fake, self.app = made(self, docs=Folder())
+        self.inst = self.fake.open(folder=self.root)
+
+    def open(self, panel, client, path=None, hold="zone"):
+        r = self.fake.request(self.inst, "GET", "edit/open", {"path": path or self.path, "root": self.root,
+                                                              "client": str(client), "hold": hold}, panel=panel)
+        return Frames(r)
+
+    def post(self, route, body, panel=None):
+        r = self.fake.request(self.inst, "POST", route, body={"path": self.path, "root": self.root, **body},
+                              panel=panel)
+        return r.status, json.loads(r.body)
+
+    def page(self, frames):
+        """The panel's copy of the document, from its stream's init."""
+        init = frames.next("init")
+        doc = Doc()
+        doc.apply_update(init["update"])
+        return doc, doc.get("text", type=Text), init
+
+    def test_two_panels_edit_the_file_together_and_a_panel_gone_leaves_it(self):
+        p1, p2 = self.fake.panel_open(self.inst), self.fake.panel_open(self.inst)
+        s1, s2 = self.open(p1, 1), self.open(p2, 2)
+        d1, t1, init = self.page(s1)
+        self.assertEqual((init["state"], init["aware"], type(init["sv"])), (None, [], str))
+        d2, t2, _ = self.page(s2)
+        before = d1.get_state()
+        t1.insert(len("# Title\n\n"), "Typed. ")
+        status, state = self.post("edit/update", {"update": base64.b64encode(d1.get_update(before)).decode()}, p1)
+        self.assertEqual((status, state["dirty"], state["pages"]), (200, True, 2))
+        d2.apply_update(s2.next("update")["update"])                          # the other panel's: sent on
+        self.assertEqual(str(t2), "# Title\n\nTyped. Body.\n")
+        self.assertEqual(self.post("edit/aware", {"update": base64.b64encode(b"\x01\x02").decode()}, p1), (200, {}))
+        self.assertEqual(s2.next("aware")["update"], b"\x01\x02")
+        status, state = self.post("edit/hold", {"how": "ask"}, p2)
+        self.assertEqual((status, state["hold"], state["asking"]), (200, "ask", True))
+        listed = self.fake.request(self.inst, "GET", "edit/list", {"dir": self.root, "root": self.root}).json()
+        self.assertEqual([(e["name"], e["pages"], e["dirty"]) for e in listed["entries"]], [("a.md", 2, True)])
+        status, state = self.post("edit/save", {})
+        self.assertEqual((status, state["dirty"]), (200, False))
+        with open(self.path) as fh:
+            self.assertEqual(fh.read(), "# Title\n\nTyped. Body.\n")
+        self.fake.panel_close(self.inst, p1)                                  # p1 gone: out of the file
+        self.assertEqual(s2.next("left"), {"client": 1})
+        self.assertEqual(s2.next("state")["hold"], "ask")
+        self.assertIsNone(s1.next("never"))                                   # its stream ended
+        self.assertEqual(self.app.live.state(self.path, self.root)["pages"], 1)
+
+    def test_the_same_panel_s_stream_again_takes_the_place_of_the_one_before(self):
+        p1 = self.fake.panel_open(self.inst)
+        first = self.open(p1, 1)
+        self.page(first)
+        again = self.open(p1, 1)
+        _, _, init = self.page(again)
+        self.assertIsNone(first.next("never"))
+        self.assertEqual(self.app.live.state(self.path, self.root)["pages"], 1)
+
+    def test_its_state_and_its_text_as_the_panels_have_it(self):
+        ask = lambda route, **q: self.fake.request(self.inst, "GET", route, {"path": self.path, "root": self.root,   # noqa: E731
+                                                                             **q})
+        self.assertEqual(ask("edit/state").status, 400)                       # open nowhere: no state
+        p1 = self.fake.panel_open(self.inst)
+        s1 = self.open(p1, 1)
+        d1, t1, _ = self.page(s1)
+        before = d1.get_state()
+        t1.insert(0, "Typed. ")
+        self.post("edit/update", {"update": base64.b64encode(d1.get_update(before)).decode()}, p1)
+        state = ask("edit/state").json()
+        self.assertEqual((state["pages"], state["dirty"], state["hold"]), (1, True, "zone"))
+        self.assertEqual(ask("edit/view").json(), {"text": "Typed. # Title\n\nBody.\n"})
+        seen = self.app.live.view(self.path, self.root, "c1")                 # an actor's proposal: in its view alone
+        self.app.live.put(self.path, self.root, seen, seen.replace("Body.", "Body, proposed."),
+                          {"gatherer": "g", "channel": "c1", "via": "filer"}, "propose")
+        self.assertIn("Body.", ask("edit/view").json()["text"])
+        self.assertIn("Body, proposed.", ask("edit/view", channel="c1").json()["text"])
+
+    def test_what_is_not_opened(self):
+        r = self.fake.request(self.inst, "GET", "edit/open", {"path": self.path, "root": self.root, "client": "1"})
+        self.assertEqual((r.status, json.loads(r.body)["error"]), (410, "gone"))   # no panel named: opened again later
+        with open(os.path.join(self.root, "b.bin"), "wb") as fh:
+            fh.write(b"\x00\x01")
+        p1 = self.fake.panel_open(self.inst)
+        for path, said in ((os.path.join(self.root, "b.bin"), "not a text file"), ("/etc/hosts", "not under")):
+            got = self.open(p1, 1, path)
+            self.assertIn(said, got.next("failed")["error"])                 # said on its stream, which ends
+            self.assertIsNone(got.next())
+        self.assertEqual(self.post("edit/hold", {"how": "ask"})[0], 400)       # no panel named, no file open
+        self.assertEqual(self.post("edit/update", {"update": ""}, p1)[0], 400)  # not open: "Open it again"
 
 
 if __name__ == "__main__":

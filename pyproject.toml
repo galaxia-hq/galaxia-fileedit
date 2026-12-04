@@ -1,19 +1,20 @@
 # galaxia-fileedit: the file editor Galaxia's Files and LaTeX apps build on, a library (README.md) -- its Python
 # package, galaxia_fileedit, and its panel's code inside it (galaxia_fileedit/panel/: package data, which its backend
 # serves the app's panel). It imports galaxia_app and galaxia_interface of Galaxia, which are not dependencies here:
-# Galaxia gives an app its own copies, the ones it speaks with (as an app's own pyproject leaves them out).
+# Galaxia gives an app its own copies, the ones it speaks with (as an app's own pyproject leaves them out). pycrdt is:
+# the live documents, held in the app's backend.
 [build-system]
 requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "galaxia-fileedit"
-version = "0.1.2"
+version = "0.2.0"
 description = "a folder's files edited live with your actors: the editor Galaxia's apps build on (Files, LaTeX)"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["pycrdt>=0.12"]   # the live documents (livedocs.py): Yjs's, as the panel's editor has them
 
 [tool.setuptools]
 packages = ["galaxia_fileedit"]

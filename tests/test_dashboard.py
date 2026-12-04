@@ -1,8 +1,8 @@
 """FileEdit through a dashboard of Galaxia's (its test harness's, a process of its own) with the test app Filer
 installed, on Filer's own origin: a file's bytes (edit/raw/<path>), served by the dashboard from disk -- sandboxed, in
-ranges -- and only to the app's own panel; a file shared by two panels' connections and changed on disk; the panel's
-last keys saved in one request; the listing, a new file; an agent's change as the mode says; and the panel's code,
-served by the backend."""
+ranges -- and only to the app's own panel; a file shared by two panels, each with its own stream of it from the backend
+(edit/open, over the panel's connection: requests.stream), and changed on disk; the panel's last keys saved in one
+request; the listing, a new file; an agent's change as the mode says; and the panel's code, served by the backend."""
 
 import base64
 import os
@@ -17,10 +17,7 @@ from galaxia.testing import HomeBase, Panel, Platform
 
 import galaxia_fileedit
 
-try:
-    from pycrdt import Doc, Text
-except ImportError:                                 # (Galaxia's dashboard installs it: its [dashboard] extra)
-    Doc = Text = None
+from pycrdt import Doc, Text
 
 PNG = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + bytes(range(200))
 
@@ -86,13 +83,13 @@ class ServedTest(HomeBase):
         self.assertEqual(status, 403)
 
 
-@unittest.skipIf(Doc is None, "pycrdt is not installed")
 class ServerTest(HomeBase):
     """The pages' side, through a dashboard with the test app Filer (tests/filer/) installed: a file opened by a
-    panel's own connection (galaxia.docs.open over /_galaxia/ws: each panel an editor of its own), edited and saved by
-    its calls; and its backend's routes, on the app's own origin -- the panel's last keys and the save in one request
-    (edit/update), the listing, a new file, its agents' tools as its mode says -- refused to any other origin; and the
-    panel's code, served by its backend on the app's origin."""
+    panel, its stream from the backend over the panel's own connection (edit/open through requests.stream over
+    /_galaxia/ws: each panel an editor of its own), edited and saved by its requests; and its backend's routes, on the
+    app's own origin -- the panel's last keys and the save in one request (edit/update), the listing, a new file, its
+    agents' tools as its mode says -- refused to any other origin; and the panel's code, served by its backend on the
+    app's origin."""
 
     def setUp(self):
         super().setUp()
@@ -118,12 +115,38 @@ class ServerTest(HomeBase):
                                         origin=None if own else "http://elsewhere.example")
         return status, got
 
+    def stream(self, s: Panel, client: int, path: str = ""):
+        """The file opened by panel `s`: its stream from the backend (edit/open), over the panel's connection."""
+        return s.call("requests.stream", {"path": "edit/open", "query": {"path": path or self.path, "root": self.root,
+                                                                         "client": client}})["stream"]
+
+    @staticmethod
+    def event(s: Panel, sid: int, name: str) -> dict:
+        """The stream's next event of `name` (its frames {head: {name, value}, data}): its value, its Yjs update the
+        frame's data -- the events before it passed over."""
+        while True:
+            item = s.item(sid)
+            head = item.get("head") or {}
+            if head.get("name") == name:
+                value = dict(head.get("value") or {})
+                if item.get("data") is not None:
+                    value["update"] = item["data"]
+                return value
+
     def open(self, s: Panel, client: int):
-        sid = s.call("docs.open", {"path": self.path, "root": self.root, "client": client})["stream"]
-        init = s.item(sid, "init")
+        sid = self.stream(s, client)
+        init = self.event(s, sid, "init")
         doc = Doc()
         doc.apply_update(init["update"])
         return sid, doc, doc.get("text", type=Text)
+
+    def edit(self, s: Panel, doc, before) -> dict:
+        """The panel's edit of its copy since `before`, sent to the backend as the panel sends it (edit/update)."""
+        status, got, _ = self.d.app_ask("filer", self.inst, "POST", "edit/update", {
+            "path": self.path, "root": self.root, "update": base64.b64encode(doc.get_update(before)).decode()},
+            headers=s.headers)
+        self.assertEqual(status, 200, got)
+        return got
 
     def test_two_pages_share_the_file_and_the_disk_s_changes(self):
         s1, s2 = self.seat(), self.seat()
@@ -131,19 +154,19 @@ class ServerTest(HomeBase):
         e2, d2, t2 = self.open(s2, 2)
         before = d1.get_state()
         t1.insert(len("# Title\n\n"), "Typed. ")
-        state = s1.call("docs.edit", {"path": self.path, "root": self.root, "update": d1.get_update(before)})["value"]
-        self.assertTrue(state["dirty"])
-        d2.apply_update(s2.item(e2, "update")["update"])
+        state = self.edit(s1, d1, before)
+        self.assertEqual((state["dirty"], state["pages"]), (True, 2))
+        d2.apply_update(self.event(s2, e2, "update")["update"])
         self.assertEqual(str(t2), "# Title\n\nTyped. Body.\n")
         with open(self.path, "a") as fh:                    # an actor's change on disk, merged in as it lands
             fh.write("\nMore.\n")
         for d, s, e in ((d1, s1, e1), (d2, s2, e2)):
-            got = s.item(e, "update")
+            got = self.event(s, e, "update")
             self.assertTrue(got["disk"])
             d.apply_update(got["update"])
         self.assertEqual(str(t1), str(t2))
         self.assertEqual(str(t1), "# Title\n\nTyped. Body.\n\nMore.\n")
-        saved = s1.call("docs.save", {"path": self.path, "root": self.root})["value"]
+        saved = self.ask("POST", "edit/save", {"path": self.path, "root": self.root})[1]
         self.assertFalse(saved["dirty"])
         with open(self.path) as fh:
             self.assertEqual(fh.read(), "# Title\n\nTyped. Body.\n\nMore.\n")
@@ -171,8 +194,9 @@ class ServerTest(HomeBase):
         self.assertEqual(status, 400)
         status, _ = self.ask("POST", "edit/save", {"path": self.path, "root": self.root}, own=False)
         self.assertEqual(status, 403)                                    # not its panel's own: from another origin
-        refused = self.seat().call("docs.open", {"path": "/etc/hosts", "root": self.root, "client": 1})
-        self.assertIn(refused.get("error"), ("invalid", "refused"))       # a file outside its folder: not opened
+        s = self.seat()
+        refused = self.event(s, self.stream(s, 1, "/etc/hosts"), "failed")
+        self.assertIn("not under", refused["error"])                     # a file outside its folder: not opened
 
     def test_a_new_file_and_folder_made_by_the_page(self):
         status, made = self.ask("POST", "edit/create", {"path": os.path.join(self.root, "src", "b.py"), "root": self.root})
@@ -201,7 +225,7 @@ class ServerTest(HomeBase):
         got = call("edit", {"path": self.path, "old_string": "Body.", "new_string": "Body, live."})
         self.assertFalse(got["isError"], got)
         self.assertIn("open in the user's Filer", got["content"][0]["text"])
-        d1.apply_update(s1.item(e1, "update")["update"])
+        d1.apply_update(self.event(s1, e1, "update")["update"])
         self.assertEqual(str(t1), "# Title\n\nBody, live.\n")
         with open(self.path) as fh:
             self.assertEqual(fh.read(), "# Title\n\nBody, live.\n")

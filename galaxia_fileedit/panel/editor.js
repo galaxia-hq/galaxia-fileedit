@@ -1,10 +1,11 @@
 // ------------------------------------------------------------------ the editor
 // The panel of an app built on galaxia_fileedit (the Files app's, the LaTeX editor's), loaded from its own backend
 // (/api/fileedit/: FileEdit's route), above the actors' panes in the dashboard's top row: its backend's routes on the
-// app's own origin, the actors and the files shared live through the panel kit's `galaxia` object (page.js); what an app adds to
-// it, its own (edAdd: the LaTeX editor's build and PDF beside the file). A folder's tree, any folder -- an actor's, or
-// one typed, or the one above -- and its files to edit (Galaxia's shared files, galaxia.docs): each file shared live by
-// every page that has it open -- their edits and cursors shown as they type, each panel an editor of it of its own --
+// app's own origin -- the files shared live among them -- and the actors, through the panel kit's `galaxia` object
+// (page.js); what an app adds to it, its own (edAdd: the LaTeX editor's build and PDF beside the file). A folder's tree,
+// any folder -- an actor's, or one typed, or the one above -- and its files to edit (live documents its backend holds:
+// galaxia_fileedit's livedocs.py): each file shared live by every panel of the app's that has it open -- their edits and
+// cursors shown as they type, each panel an editor of it of its own --
 // and the file on disk one more of its editors, so what an actor writes to it lands in the editor as it is
 // written, around what was typed and not saved, marked in that actor's hue until the next change on disk -- but for
 // the conflict zone: the lines edited here since the file was opened, tinted, which an actor's change is asked about
@@ -45,6 +46,16 @@ export const ed = { root: "", home: "", lists: new Map(), open: new Set(), file:
   auto: (() => { try { return localStorage.getItem(ED_AUTO_KEY) !== "0"; } catch (e) { return true; } })(),   // on unless turned off
   wrap: (() => { try { return localStorage.getItem(ED_WRAP_KEY) !== "0"; } catch (e) { return true; } })() };  // long lines wrapped: likewise
 const edB64 = (u8) => { let t = ""; for (let i = 0; i < u8.length; i += 0x8000) t += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(t); };
+const edUnB64 = (t) => Uint8Array.from(atob(String(t || "")), (c) => c.charCodeAt(0));
+// An event of the file's stream (its backend's edit/open: frames {head: {name, value}, data}) as [name, value]: its
+// Yjs update the frame's data; an init's state vector and the other panels' cursors in base64 in its value.
+function edEvent(f) {
+  const head = (f && f.head) || {}, v = { ...(head.value || {}) };
+  if (f && f.data) v.update = f.data;
+  if (typeof v.sv === "string") v.sv = edUnB64(v.sv);
+  if (Array.isArray(v.aware)) v.aware = v.aware.map(edUnB64);
+  return [head.name, v];
+}
 const ED_REOPEN_MS = [500, 8000];  // ms before a file's stream broken (the panel's connection gone, say) is opened again: the first, the most
 export const edJoin = (dir, name) => (dir === "/" ? "/" : dir + "/") + name;
 export const edUnder = (p, dir) => dir === "/" ? p.startsWith("/") : p === dir || p.startsWith(dir + "/");
@@ -369,15 +380,16 @@ export async function edOpen(path, how = null, kept = null) {
   ytext.observe((ev, tr) => { if (tr.origin === "disk") edDiskMarks(s, ev.delta); });
   edStream(s, ED_REOPEN_MS[0]);
 }
-// The file's stream, over the panel's own connection to Galaxia (galaxia.docs.open: this panel an editor of the file of
-// its own), held as the instance takes changes on disk (ed.onDisk); broken -- the connection gone, the dashboard
-// restarted -- opened again, after `wait` ms, longer each time it breaks again before it says anything.
+// The file's stream, from its backend (edit/open, through the panel kit's galaxia.stream: over the panel's own
+// connection, this panel an editor of the file of its own), held as the instance takes changes on disk (ed.onDisk);
+// broken -- the connection gone, the dashboard or the backend restarted -- opened again, after `wait` ms, longer each
+// time it breaks again before it says anything.
 function edStream(s, wait) {
   const { A, doc, awareness, path, how, info } = s;
   let said = false;
   const on = {
     init: (v) => {
-      if (s.epoch && s.epoch !== v.epoch) return edReopen(s);     // the dashboard restarted: its document is another
+      if (s.epoch && s.epoch !== v.epoch) return edReopen(s);     // its backend started again: its document is another
       const first = !s.epoch;
       s.epoch = v.epoch;
       A.Y.applyUpdate(doc, v.update, "remote");
@@ -404,13 +416,14 @@ function edStream(s, wait) {
   };
   let stream;
   try {
-    stream = s.stream = galaxia.docs.open(path, s.root, doc.clientID, { hold: ed.onDisk || "zone" });
+    stream = s.stream = galaxia.stream("edit/open", { path, root: s.root, client: doc.clientID, hold: ed.onDisk || "zone" });
   } catch (e) { s.err = e.message; edHead(); return; }
   s.live = true;
-  stream.on((item) => {
-    if (ed.s !== s || s.stream !== stream || !item || !on[item.name]) return;
+  stream.on((frame) => {
+    const [name, value] = edEvent(frame);
+    if (ed.s !== s || s.stream !== stream || !on[name]) return;
     said = true;
-    try { on[item.name](item.value || {}); } catch (err) { console.error(err); }
+    try { on[name](value); } catch (err) { console.error(err); }
   });
   stream.done.then((error) => {
     if (ed.s !== s || s.stream !== stream || s.failed) return;
@@ -425,7 +438,7 @@ function edStream(s, wait) {
 export function edHold() {
   const s = ed.s;
   if (!s || s.plain || !s.epoch || !s.live) return;
-  galaxia.docs.hold(s.path, s.root, ed.onDisk || "zone").catch(() => {});
+  post("edit/hold", { path: s.path, root: s.root, how: ed.onDisk || "zone" }).catch(() => {});
 }
 // ⌘B and ⌘I (Ctrl+B, Ctrl+I off a Mac) in a file's text: bold and italic, in the file's own markup -- Markdown's **…**
 // and *…*, LaTeX's \textbf{…} and \textit{…} -- each selection wrapped in it (the spaces at its ends left outside), and
@@ -670,7 +683,7 @@ function edZone(s) {
   v.dispatch({ effects: s.zone.set.of(A.Decoration.set([...lines].map((at) => A.Decoration.line({ class: "ed-zone" }).range(at)), true)) });
 }
 async function edClearZone(s) {
-  try { s.state = await galaxia.docs.clearZone(s.path, s.root); s.err = ""; }
+  try { s.state = await post("edit/zone/clear", { path: s.path, root: s.root }); s.err = ""; }
   catch (e) { s.err = e.message; }
   if (ed.s === s) { edZone(s); edHead(); }
 }
@@ -1242,7 +1255,7 @@ function edFlush(s) {
     const u = s.out.length === 1 ? s.out[0] : s.A.Y.mergeUpdates(s.out);
     s.out = [];
     try {
-      s.state = await galaxia.docs.edit(s.path, s.root, u);
+      s.state = await post("edit/update", { path: s.path, root: s.root, update: edB64(u) });
       s.err = "";
     } catch (e) {
       s.out.unshift(u);
@@ -1258,7 +1271,7 @@ function edAware(s) {
   if (!s.epoch) return;
   if (s.awareAt) { s.awareAgain = true; return; }
   s.awareAt = Date.now();
-  galaxia.docs.aware(s.path, s.root, s.A.encodeAwarenessUpdate(s.awareness, [s.doc.clientID])).catch(() => {}).finally(() => {
+  post("edit/aware", { path: s.path, root: s.root, update: edB64(s.A.encodeAwarenessUpdate(s.awareness, [s.doc.clientID])) }).catch(() => {}).finally(() => {
     s.awareAt = null;
     if (s.awareAgain) { s.awareAgain = false; edAware(s); }
   });
@@ -1266,7 +1279,7 @@ function edAware(s) {
 export async function edSave(s) {
   if (s.plain) return s.plain.save(s);
   for (let i = 0; i < 100 && (s.sending || s.out.length) && !s.err; i++) await new Promise((r) => setTimeout(r, 20));   // its last keys first
-  try { s.state = await galaxia.docs.save(s.path, s.root); s.err = ""; }
+  try { s.state = await post("edit/save", { path: s.path, root: s.root }); s.err = ""; }
   catch (e) { s.err = e.message; }
   if (ed.s === s) edHead();
 }

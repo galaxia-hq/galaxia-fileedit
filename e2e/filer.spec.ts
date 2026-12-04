@@ -119,6 +119,31 @@ test("each control of the editor's header takes its click though the header is d
   expect(await presses()).toBe(9);
 });
 
+test("lines typed here and rewritten on disk are held in a box, and its rewrite accepted, the rest merged in", async ({
+  page,
+}) => {
+  // the file's live document is its backend's (galaxia_fileedit's livedocs.py): opened over the panel's stream from it,
+  // what is typed sent to it, the change on disk merged there and sent back -- the lines typed, the conflict zone's
+  const { dir, panel } = await openFiler(page, { "notes.txt": "first line\nsecond line\n" });
+  const file = path.join(dir, "notes.txt");
+  await panel.locator(".ed-row", { hasText: "notes.txt" }).click();
+  await expect(panel.locator(".cm-content")).toContainText("second line");
+  await panel.locator(".cm-line").first().click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" typed");
+  await expect.poll(() => fs.readFileSync(file, "utf8")).toBe("first line typed\nsecond line\n"); // auto-saved
+  fs.writeFileSync(file, "first line typed, rewritten\nsecond line\nthird line\n");
+  const box = panel.locator(".ed-cf");
+  await expect(box).toContainText(/rewrote lines you edited|Lines you edited were rewritten on disk/, { timeout: 10_000 });
+  await expect(panel.locator(".cm-content")).toContainText("third line"); // its other line: merged in
+  await expect(panel.locator(".cm-line").first()).toHaveText("first line typed"); // the lines typed: kept
+  await box.getByRole("button", { name: /Accept (its|their) rewrite/ }).click();
+  await expect(box).toHaveCount(0);
+  await expect(panel.locator(".cm-line").first()).toHaveText("first line typed, rewritten");
+  await expect(panel.locator(".ed-head .ed-status")).toHaveText("Saved");
+  expect(fs.readFileSync(file, "utf8")).toBe("first line typed, rewritten\nsecond line\nthird line\n");
+});
+
 /** From now on each press in the panel's file tree draws the tree again (edTree, as a listing come in does, whatever it
  * shows) before anything else has it -> how many presses there have been since. */
 async function treeDrawnAgainOnPress(page: Page): Promise<() => Promise<number>> {
