@@ -156,10 +156,49 @@ def resolve(path: str, root: str) -> str:
 # -------------------------------------------------------------------------------------------- merging lines
 
 
+def _ends(a: List[str], b: List[str]) -> Tuple[int, int]:
+    """How many lines `a` and `b` have alike at their start, and then at their end -- never a line twice: what a change
+    of the one into the other did not touch."""
+    n = min(len(a), len(b))
+    p = 0
+    while p < n and a[p] == b[p]:
+        p += 1
+    s = 0
+    while s < n - p and a[-1 - s] == b[-1 - s]:
+        s += 1
+    return p, s
+
+
+def _opcodes(a: List[str], b: List[str]) -> List[Tuple[str, int, int, int, int]]:
+    """difflib's opcodes making the lines `a` the lines `b` (SequenceMatcher, autojunk off), looked for only between
+    the lines alike at both ends (`_ends`), as git's diff does: SequenceMatcher takes time as the square of how often
+    a line repeats (a blank one, a fence), so a small change to a large file took as long as the file's every line
+    compared (a 1.8 MB file's, 9 s), and now as long as the change's. Lines repeated at a change's edge may be found
+    changed one place later than SequenceMatcher would have them: the lines alike at the start kept where they are."""
+    p, s = _ends(a, b)
+    ops = [("equal", 0, p, 0, p)] if p else []
+    ops += [(t, i1 + p, i2 + p, j1 + p, j2 + p) for t, i1, i2, j1, j2 in
+            difflib.SequenceMatcher(None, a[p:len(a) - s], b[p:len(b) - s], autojunk=False).get_opcodes()]
+    if s:
+        ops.append(("equal", len(a) - s, len(a), len(b) - s, len(b)))
+    return ops
+
+
+def _blocks(a: List[str], b: List[str]) -> List[Tuple[int, int, int]]:
+    """difflib's matching blocks of the lines `a` and `b`, found as `_opcodes` finds its opcodes: (i, j, n) each, in
+    order, none beside the next, the last (len(a), len(b), 0)."""
+    p, s = _ends(a, b)
+    out = [(0, 0, p)] if p else []
+    out += [(i + p, j + p, n) for i, j, n in
+            difflib.SequenceMatcher(None, a[p:len(a) - s], b[p:len(b) - s], autojunk=False).get_matching_blocks() if n]
+    if s:
+        out.append((len(a) - s, len(b) - s, s))
+    return out + [(len(a), len(b), 0)]
+
+
 def _hunks(base: List[str], new: List[str]) -> List[tuple]:
     """What `new` changed of `base`'s lines: (start, end, its lines there) of each change."""
-    return [(i1, i2, new[j1:j2]) for t, i1, i2, j1, j2 in
-            difflib.SequenceMatcher(None, base, new, autojunk=False).get_opcodes() if t != "equal"]
+    return [(i1, i2, new[j1:j2]) for t, i1, i2, j1, j2 in _opcodes(base, new) if t != "equal"]
 
 
 def _both(base: List[str], mine: List[str], theirs: List[str]) -> Optional[List[str]]:
@@ -198,8 +237,7 @@ def syncs(o: List[str], a: List[str], b: List[str]) -> List[Tuple[int, int, int,
     """Where `a` and `b`, each a change of `o`'s lines, both have `o`'s lines as they were: (start, end) of `o`'s,
     and where they start in `a` and in `b` -- in order, the last (the end of all three) empty. What lies between two
     is a place one or both changed."""
-    ma = difflib.SequenceMatcher(None, o, a, autojunk=False).get_matching_blocks()
-    mb = difflib.SequenceMatcher(None, o, b, autojunk=False).get_matching_blocks()
+    ma, mb = _blocks(o, a), _blocks(o, b)
     out, i, j = [], 0, 0
     while i < len(ma) and j < len(mb):
         (oa, aa, na), (ob, bb, nb) = ma[i], mb[j]
@@ -225,7 +263,7 @@ def change(text, new: str) -> None:
     for line in a:
         starts.append(starts[-1] + len(line.encode("utf-8")))
     ops: List[Tuple[int, int, str]] = []            # (start, end, what replaces it), in bytes of old
-    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+    for tag, i1, i2, j1, j2 in _opcodes(a, b):
         if tag == "equal":
             continue
         was, now = "".join(a[i1:i2]), "".join(b[j1:j2])
@@ -689,7 +727,7 @@ class Room:
             out: List[str] = []
             spots: List[tuple] = []                 # (landed?, start line, end line in out, base, theirs)
             at = 0
-            for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, lines, want, autojunk=False).get_opcodes():
+            for tag, i1, i2, j1, j2 in _opcodes(lines, want):
                 if tag == "equal":
                     continue
                 out += lines[at:i1]
@@ -735,7 +773,7 @@ class Room:
         for line in lines:
             starts.append(starts[-1] + len(line.encode("utf-8")))
         made = []
-        for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, lines, want, autojunk=False).get_opcodes():
+        for tag, i1, i2, j1, j2 in _opcodes(lines, want):
             if tag == "equal":
                 continue
             base, theirs = "".join(lines[i1:i2]), "".join(want[j1:j2])

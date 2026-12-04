@@ -37,7 +37,7 @@ from . import livedocs  # noqa: F401
 from .backend import FILE_TOOLS, MODES, ON_DISK, PANEL, USER, Changed, Docs, FileEdit, resolve  # noqa: F401
 from .livedocs import LiveDocs  # noqa: F401
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 __all__ = ["FileEdit", "Docs", "LiveDocs", "Changed", "MODES", "ON_DISK", "USER", "FILE_TOOLS", "PANEL", "resolve",
            "chooser", "livedocs", "__version__"]

@@ -24,7 +24,7 @@ An app's pyproject names it at a tag (`galaxia_app` is not a dependency: Galaxia
 
 ```toml
 [project]
-dependencies = ["galaxia-fileedit @ git+https://github.com/szeighami/galaxia-fileedit@v0.2.0"]
+dependencies = ["galaxia-fileedit @ git+https://github.com/szeighami/galaxia-fileedit@v0.2.1"]
 ```
 
 Galaxia installs an app with dependencies into an environment of its own, so the library is fetched as the app is,

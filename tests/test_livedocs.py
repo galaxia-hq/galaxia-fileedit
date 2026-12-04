@@ -5,6 +5,7 @@ hold, an actor's change put in live or proposed, a file no panel has open opened
 with what the rooms say; and a panel's stream of a file, as frames. Ported from the tests Galaxia's platform had of its
 own (its tests/test_platform_editor.py, before its Python server was deleted)."""
 import base64
+import difflib
 import os
 import queue
 import random
@@ -126,6 +127,55 @@ class MergeTest(unittest.TestCase):
     def test_it_counts_what_only_mine_has(self):
         self.assertEqual(livedocs.merge(self.BASE, "a\nB\nc\nd\ne\n", self.BASE)[2], 1)
         self.assertEqual(livedocs.merge(self.BASE, self.BASE, "a\nB\nc\nd\ne\n")[2], 0)
+
+
+class EndsTest(unittest.TestCase):
+    """The lines alike at both ends of two texts left out of their diff (`_opcodes`, `_blocks`): the same text made
+    of the other, as fast as what changed is small."""
+
+    def test_the_opcodes_make_the_one_text_the_other_and_the_blocks_are_theirs(self):
+        rng = random.Random(11)
+        for _ in range(3000):
+            a = [rng.choice("ab\n") + "\n" for _ in range(rng.randint(0, 12))]      # lines that repeat
+            b = list(a)
+            for _ in range(rng.randint(0, 3)):                                     # a few lines changed, put in, gone
+                at = rng.randint(0, len(b))
+                b[at:at + rng.randint(0, 2)] = [rng.choice("abc\n") + "\n" for _ in range(rng.randint(0, 2))]
+            ops = livedocs._opcodes(a, b)
+            out, i, j = [], 0, 0
+            for t, i1, i2, j1, j2 in ops:
+                self.assertEqual((i1, j1), (i, j))
+                if t == "equal":
+                    self.assertEqual(a[i1:i2], b[j1:j2])
+                out, i, j = out + b[j1:j2], i2, j2
+            self.assertEqual((out, i, j), (b, len(a), len(b)))
+            self.assertFalse(any(x[0] == y[0] == "equal" for x, y in zip(ops, ops[1:])))
+            blocks = livedocs._blocks(a, b)
+            self.assertEqual(blocks[:-1], [(i1, j1, i2 - i1) for t, i1, i2, j1, j2 in ops if t == "equal"])
+            self.assertEqual(blocks[-1], (len(a), len(b), 0))
+            self.assertFalse(any(i1 + n == i2 and j1 + n == j2                     # none beside the next
+                                 for (i1, j1, n), (i2, j2, _) in zip(blocks, blocks[1:-1])))
+            if livedocs._ends(a, b) == (0, 0):                                      # nothing alike at the ends:
+                self.assertEqual(ops, [tuple(o) for o in
+                                       difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes()])
+
+    def test_lines_repeated_at_a_change_s_edge_are_kept_where_the_start_has_them(self):
+        """The file's "A X A A" made "A A", where the panel changed its first A: the file's change is X and an A after
+        it (the start's A kept where it is), so the two merge -- not the first A and X gone, a conflict."""
+        text, found, _ = livedocs.merge("A\nX\nA\nA\n", "A typed\nX\nA\nA\n", "A\nA\n")
+        self.assertEqual((text, found), ("A typed\nA\n", []))
+
+    def test_a_small_change_to_a_large_file_is_merged_at_once(self):
+        base = large_text(40_000)                                                  # 1.8 MB, a blank line in four
+        theirs = base.replace("line 39900 ", "line 39900 changed ", 1)
+        doc = Doc()
+        doc["text"] = text = Text(base)
+        start = time.perf_counter()
+        merged, found, _ = livedocs.merge(base, base, theirs)
+        livedocs.change(text, merged)
+        took = time.perf_counter() - start
+        self.assertEqual((str(text), found), (theirs, []))
+        self.assertLess(took, 2.0)                                                 # (every line diffed: 28 s)
 
 
 class RoomBase(unittest.TestCase):
@@ -893,14 +943,15 @@ def large_text(lines: int) -> str:
 
 
 class LargeMergeTest(unittest.TestCase):
-    """A large file's change on disk merged on the looks' thread (LiveDocs.look), the calls made meanwhile not held for
-    it -- a folder's listing filled in, another open file's state: only the file merged waits (its room's lock). Slower
-    meanwhile, as they share the interpreter's lock with the merge (each release of it, a call's system calls, the
-    merge's for up to sys.getswitchinterval()), but each a fraction of the merge. Galaxia's platform had this test while
-    it kept the live documents (its tests/test_platform_ts.py, LargeMergeTest: its home read while a worker merged a
-    file)."""
+    """A large file's change on disk merged on the looks' thread (LiveDocs.look) -- two lines far apart changed, so
+    that all between them is diffed (`_opcodes` leaves out only the ends alike) -- the calls made meanwhile not held
+    for it: a folder's listing filled in, another open file's state; only the file merged waits (its room's lock).
+    Slower meanwhile, as they share the interpreter's lock with the merge (each release of it, a call's system calls,
+    the merge's for up to sys.getswitchinterval()), but each a fraction of the merge. Galaxia's platform had this test
+    while it kept the live documents (its tests/test_platform_ts.py, LargeMergeTest: its home read while a worker
+    merged a file)."""
 
-    LINES = 10_000                                   # 445 KB: about 2 s of merging here
+    LINES = 20_000                                   # 900 KB: seconds of merging here, all of it diffed
 
     def test_a_large_merge_does_not_hold_the_other_calls(self):
         tmp = tempfile.TemporaryDirectory()
@@ -938,8 +989,11 @@ class LargeMergeTest(unittest.TestCase):
                 took.append(call())
                 time.sleep(0.005)
 
+        changed = text.replace("line 10 ", "line 10 changed ", 1) \
+                      .replace(f"line {self.LINES - 10} ", f"line {self.LINES - 10} changed on disk ", 1)
+        self.assertEqual(changed.count("changed"), 2)                    # (both lines there: none a blank, a fence)
         with open(big, "w", encoding="utf-8") as fh:
-            fh.write(text.replace(f"line {self.LINES - 100} ", f"line {self.LINES - 100} changed on disk ", 1))
+            fh.write(changed)
         start = time.perf_counter()
         t = threading.Thread(target=calls)
         t.start()
