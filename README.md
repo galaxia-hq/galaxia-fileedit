@@ -1,6 +1,6 @@
 # galaxia-fileedit
 
-The file editor [Galaxia](https://github.com/szeighami/Galaxia)'s Files app and LaTeX editor are built on: a folder's
+The file editor [Galaxia](https://github.com/galaxia-hq/Galaxia)'s Files app and LaTeX editor are built on: a folder's
 files, each text file edited live -- the user, the actors and the file on disk together, in live documents the app's
 own backend holds -- and any other file shown (an image, a PDF, a sound, a video). Its agents' file tools
 (`<app>_read`, `_edit`, `_write`, `_open`), the guard on their own edit tools, the mode (Live, Review, Hands off) and
@@ -24,7 +24,7 @@ An app's pyproject names it at a tag (`galaxia_app` is not a dependency: Galaxia
 
 ```toml
 [project]
-dependencies = ["galaxia-fileedit @ git+https://github.com/szeighami/galaxia-fileedit@v0.2.1"]
+dependencies = ["galaxia-fileedit @ git+https://github.com/galaxia-hq/galaxia-fileedit@v0.2.1"]
 ```
 
 Galaxia installs an app with dependencies into an environment of its own, so the library is fetched as the app is,
@@ -134,7 +134,7 @@ pin one, and move to the next by changing their pin.
 Galaxia branch if given). Galaxia's repository is private, so CI checks it out with a deploy key:
 
 1. `ssh-keygen -t ed25519 -N "" -C galaxia-fileedit-ci -f galaxia_deploy_key`
-2. In szeighami/Galaxia, Settings > Deploy keys: add `galaxia_deploy_key.pub`, read-only.
+2. In galaxia-hq/Galaxia, Settings > Deploy keys: add `galaxia_deploy_key.pub`, read-only.
 3. Here, Settings > Secrets and variables > Actions: a secret `GALAXIA_DEPLOY_KEY` holding `galaxia_deploy_key` (the
    private key). Then delete both files.
 

@@ -41,7 +41,7 @@ jobs:
           if [ -n "$KEY" ]; then
             echo "set=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice title=Tests not run: no GALAXIA_DEPLOY_KEY::This repository has no secret GALAXIA_DEPLOY_KEY, so Galaxia (szeighami/Galaxia, private) can't be checked out and the tests did not run. Add a read-only deploy key to szeighami/Galaxia (Settings > Deploy keys) and its private key here as the Actions secret GALAXIA_DEPLOY_KEY (Settings > Secrets and variables > Actions): README.md, CI."
+            echo "::notice title=Tests not run: no GALAXIA_DEPLOY_KEY::This repository has no secret GALAXIA_DEPLOY_KEY, so Galaxia (galaxia-hq/Galaxia, private) can't be checked out and the tests did not run. Add a read-only deploy key to galaxia-hq/Galaxia (Settings > Deploy keys) and its private key here as the Actions secret GALAXIA_DEPLOY_KEY (Settings > Secrets and variables > Actions): README.md, CI."
             echo "set=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -59,7 +59,7 @@ jobs:
       - name: Galaxia
         uses: actions/checkout@v4
         with:
-          repository: szeighami/Galaxia
+          repository: galaxia-hq/Galaxia
           ref: ${{ inputs.galaxia_ref }}
           ssh-key: ${{ secrets.GALAXIA_DEPLOY_KEY }}
           path: galaxia
